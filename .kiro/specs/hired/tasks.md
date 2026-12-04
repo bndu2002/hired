@@ -555,10 +555,98 @@ Not blocking the 6-day interview target. Order these by whatever's biting hardes
 - [ ] **Second EmailVerifier adapter**: `ZeroBounceVerifier` as spill-over to Reoon
 - [ ] **Reminder Alerts tab**: show overdue follow-ups and un-replied inbound messages
 - [ ] **Resume tailoring**: AI-rewrite CV per job (Gemini call site)
-- [ ] **LinkedIn reply detection**: poll user's LinkedIn messaging inbox (needs careful DOM-reading via content script; D1-compliant since read-only)
+- [ ] ~~**LinkedIn reply detection**: poll user's LinkedIn messaging inbox (needs careful DOM-reading via content script; D1-compliant since read-only)~~ **Superseded by Phase 8** — MCP inbox polling covers this.
 - [ ] **Scheduled runs** (Auto Run tab in Configure)
 - [ ] **Blocked Companies list**
 - [ ] **Dockerize** for easier re-deploy on a new machine
+
+---
+
+## Phase 8 — LinkedIn full automation via MCP (D11)
+
+**Goal:** the user never opens LinkedIn. Connects auto-send after Run-modal selection; acceptances and replies are detected by MCP polling; DMs and follow-ups wait for one-click approval in the dashboard, then send themselves. Everything visible in My Activity.
+
+**Prereqs:** `linkedin-mcp-server` checkout working locally (`uv run` boots, logged-in dedicated Chrome profile); D11 read and understood — every guardrail below is a requirement, not polish.
+
+### 8.1 Settings + spec groundwork
+
+- [ ] Seed D11 settings keys in `settingsSeeder.ts` (enabled flag, paused_reason, caps, send window, follow-up cadence — see design.md § 11 for the list and defaults)
+- [ ] `GET/PUT /api/settings/*` already generic — verify round-trip for the new keys
+- [ ] Config: `LINKEDIN_MCP_DIR` env var (path to the server checkout), optional in Zod schema — automation features no-op when missing
+
+**Test:** fresh DB seeds all keys; server boots with and without `LINKEDIN_MCP_DIR`.
+
+### 8.2 MCP client wrapper
+
+- [ ] `apps/server/src/services/linkedinMcp.ts` — stdio MCP client (official `@modelcontextprotocol/sdk`): spawns `uv run --directory <LINKEDIN_MCP_DIR> -m linkedin_mcp_server`, manages process lifecycle (lazy start, restart on crash with backoff, clean shutdown)
+- [ ] Typed wrappers for the 8 tools we use (connect_with_person, send_message, reply_to_conversation, get_person_profile, get_company_employees, search_people, get_inbox, get_conversation); Zod-validate every response
+- [ ] Error taxonomy: map tool results to `ok | already_done | retriable | outcome_unknown | checkpoint` — `checkpoint` covers captcha/login-challenge/verification signals
+- [ ] `outcome_unknown` handling: never auto-retry; flag for state re-read (D11)
+
+**Tests:** unit with a fake MCP transport — happy paths, each error class, process-crash restart.
+
+### 8.3 Scheduler + guardrails core
+
+- [ ] `apps/server/src/services/linkedinAutomation.ts` — single-flight scheduler loop: pick next due action (connect → DM → follow-up priority), check kill switch, check window, check caps, execute via 8.2, write events with `{ via: 'linkedin_mcp' }`, jittered sleep (3–12 min) between actions
+- [ ] Cap accounting from the `events` table (count today's/this week's `linkedin_connect_sent`/`linkedin_dm_sent`/`followup_sent` with via=linkedin_mcp) — no new table
+- [ ] Circuit breaker: on `checkpoint` / `send_failed` / `outcome_unknown` → set `linkedin.automation_enabled=false` + `linkedin.automation_paused_reason`, stop loop
+- [ ] `POST /api/linkedin-automation/pause` + `/resume` routes; status included in a `GET /api/linkedin-automation/status` payload (enabled, paused reason, today's cap usage, next scheduled action)
+
+**Tests:** integration with mocked MCP client — caps block the Nth action, window blocks outside hours, breaker trips and stays tripped, kill switch respected mid-queue.
+
+### 8.4 Connect automation
+
+- [ ] Scheduler picks up `CONNECT_DRAFTED` contacts (Run-modal Send = bulk approval for bare connects per D11)
+- [ ] `connect_with_person` WITHOUT note (Flow B invariant — bare connects)
+- [ ] Map results: `connected/pending-after-send` → `linkedin_connect_sent {via}`; `already_connected` → synthesize `linkedin_connect_sent` + `linkedin_acceptance_detected` (state machine already tolerates); `connect_unavailable/follow_only` → mark skipped with reason
+
+**Tests:** integration — each result status lands the right events + status; re-run is idempotent.
+
+### 8.5 Acceptance + reply polling via MCP
+
+- [ ] Poll loop (30–60 min jitter, inside window): for contacts in `CONNECT_SENT`, re-read profile → acceptance → existing auto-DM-draft path fires (dmDraftRenderer + reconciler untouched)
+- [ ] Inbox poll: `get_inbox` → match conversations to contacts by profile URL/name → `get_conversation` → new inbound messages become `reply_received { channel:'linkedin', via:'mcp_inbox', snippet }` events; store thread snapshot in the event payload for the Responses tab
+- [ ] Gmail notification path stays on as secondary (no changes); dedupe: acceptance already detected → second signal is a no-op (state machine tolerance already shipped in 5.3c)
+
+**Tests:** integration with fixture inbox/conversation payloads — acceptance flips + DM drafts; replies recorded once across both signals.
+
+### 8.6 Approvals (the human gate)
+
+- [ ] `POST /api/approvals/:contactId/approve-dm` — body `{ text }` (user may have edited); writes `linkedin_dm_approved { approvedText }`, status → `DM_APPROVED`, updates `linkedin_dm_draft` to the approved text
+- [ ] Same for follow-ups (`approve-followup`)
+- [ ] Web: Approvals view (evolve `LinkedinQueuePage`) — pending DM/follow-up drafts with editable text, Approve / Skip buttons, automation status banner (paused reason, cap usage, next send ETA)
+- [ ] Manual fallback mode: when automation disabled, the old Queue flow renders instead (existing code)
+
+**Tests:** integration — approve → DM_APPROVED → scheduler sends → DM_SENT; edited text is what sends; component tests for the view.
+
+### 8.7 Follow-ups
+
+- [ ] Follow-up detector in the poll loop: contacts in `DM_SENT`, no `reply_received`, last send ≥ `linkedin.followup_after_business_days` business days ago, no prior `followup_sent` → render `linkedin.followup_template` → `followup_drafted {renderedBody, dueAt}` → appears in Approvals
+- [ ] ⚠ Template text must come from Vandana (templates.md rule). Do NOT invent. Blocked until she provides it.
+- [ ] One follow-up per contact in v1 (no chains)
+
+**Tests:** unit for the business-day math; integration for the full drafted→approved→sent path.
+
+### 8.8 My Activity integration
+
+- [ ] Timeline rows for the new events: `followup_sent` → `Follow-up` (the brief's vocabulary already reserves it); approval events stay filtered out (internal)
+- [ ] Responses tab (folds in Phase 6.1, per the Oct 31 SS): grouped by job, positive/negative count pills, per-reply card with sentiment badge + intent label + expandable full thread from the stored conversation snapshots
+- [ ] Automation status surfaced in the top bar or My Activity header (small "automation: on/paused" chip)
+
+**Tests:** component — timeline renders Follow-up row; Responses groups and expands threads.
+
+### 8.9 Live drill
+
+- [ ] Self-test against an alt account end-to-end: select → auto-connect → accept from alt → poll detects → DM drafted → approve in dashboard → auto-send → reply from alt → poll captures reply + thread
+- [ ] Circuit-breaker drill: kill the Chrome session mid-run → breaker trips → dashboard shows paused + reason → resume works
+- [ ] Verify caps/window by inspection of event timestamps
+
+### Phase 8 acceptance criteria
+
+- [ ] Zero user actions on linkedin.com for a full job's lifecycle (except living her normal life there)
+- [ ] No message-bearing send ever executed without an approval event carrying the exact text
+- [ ] All automated events carry `via: 'linkedin_mcp'`; `SELECT * FROM events WHERE contact_id=X` reads as a clean story
+- [ ] Breaker + kill switch verified live; caps verified from event history
 
 ---
 

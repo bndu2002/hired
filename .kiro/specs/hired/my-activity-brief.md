@@ -1,6 +1,6 @@
 # My Activity — design brief for Phase 4.7
 
-> **Status:** In build (phase-4.7) · **Owner:** Vandana · **Reference:** 5 Happy Agent screenshots captured Oct–Nov 2026 (initial 4 during the Phase 5.3 LinkedIn Queue UI session; 1 more during Phase 4.7 kick-off showing the Preeti popover timeline). The screenshots are the visual source of truth for layout; this file is the written capture so context compaction doesn't lose details.
+> **Status:** Phase 4.7 shipped; Responses tab capture added for Phase 8.8/6.1 · **Owner:** Vandana · **Reference:** 7 Happy Agent screenshots captured Oct–Dec 2026 (initial 4 during the Phase 5.3 LinkedIn Queue UI session; 1 more during Phase 4.7 kick-off showing the Preeti popover timeline; 2 more shared Dec 2026 showing the Responses tab with expanded reply threads). The screenshots are the visual source of truth for layout; this file is the written capture so context compaction doesn't lose details.
 >
 > **Rule for the agent:** This file is authoritative. If anything differs between here and the SS when building, flag it and ask — don't guess.
 
@@ -176,3 +176,29 @@ Deferred (named owners / phases below):
 - Cross-session pin persistence (localStorage or user prefs — only if the UX friction surfaces).
 - Numeric reply-count badge on the LinkedIn pill (Happy's version). v1 ships a status-color dot; swap or augment when Phase 4.5 ships multiple-reply tracking.
 - Column header `(?)` tooltips (Happy shows `Status (?)` and `Run By (?)`). Nice-to-have; skip in v1 unless the labels are ambiguous in use.
+
+---
+
+## Responses tab — captured Dec 2026 (2 SS, Happy dated Oct 2026)
+
+Written capture of Happy's Responses tab, for Phase 8.8 (which folds in the old Phase 6.1). Buildable for LinkedIn only because D11's MCP inbox polling stores full conversation threads; Gmail threads join when Phase 4.4+ lands.
+
+**Job group row** (one per job that got replies):
+- Left: company icon + role title (link) + `CompanyName · Run on <date>` subline.
+- Middle: count pills — `N positive` (emerald tint) and `N negative` (rose tint), only rendered when > 0.
+- Right: a date (latest reply across the group) and a `Hide replies (N)` / `Show replies (N)` black toggle button with count.
+- A left accent border (emerald) on the expanded group.
+
+**Expanded group** — header line `N recruiters replied`, then one **reply card** per contact:
+- Card header: channel icon (LinkedIn logo avatar), contact name (bold), sentiment badge (`Positive` emerald / `Negative` rose) next to the name.
+- Identity line(s): email with icon (when known) + `LinkedIn profile` link.
+- `REPLY INTENT` label (small uppercase) followed by the free-form intent chip, e.g. `Agreed to refer`, `Will refer after you apply`.
+- Meta line: `N messages · Last reply <date>`.
+- `Hide thread` / `Show thread` toggle (black pill, right-aligned).
+
+**Expanded thread** (inside the card, left accent border):
+- Top row: channel tag (`LINKEDIN` blue), intent chip repeated, sentiment label right-aligned.
+- Messages in chronological order, each a soft card: sender label (`You` / contact name), timestamp right (`Oct 1, 2026 · 2:23 AM`), body text. Multi-message back-and-forth is fully rendered (one observed thread has 5 messages, including a bare emoji nudge from the user).
+- `You` messages and theirs are visually distinguished (ours carry a darker left border in Happy's rendering).
+
+**Data implications:** per-reply sentiment + intent come from Phase 4.5 classification; the thread content comes from the `reply_received` event payloads' conversation snapshots (D11 MCP `get_conversation`). Tab count = number of jobs with ≥ 1 `reply_received`.
