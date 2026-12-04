@@ -570,27 +570,27 @@ Not blocking the 6-day interview target. Order these by whatever's biting hardes
 
 ### 8.1 Settings + spec groundwork
 
-- [ ] Seed D11 settings keys in `settingsSeeder.ts` (enabled flag, paused_reason, caps, send window, follow-up cadence — see design.md § 11 for the list and defaults)
-- [ ] `GET/PUT /api/settings/*` already generic — verify round-trip for the new keys
-- [ ] Config: `LINKEDIN_MCP_DIR` env var (path to the server checkout), optional in Zod schema — automation features no-op when missing
+- [x] Seed D11 settings keys in `settingsSeeder.ts` (enabled flag, paused_reason, caps, send window, follow-up cadence — see design.md § 11 for the list and defaults)
+- [x] `GET/PUT /api/settings/*` already generic — verify round-trip for the new keys
+- [x] Config: `LINKEDIN_MCP_DIR` env var (path to the server checkout), optional in Zod schema — automation features no-op when missing
 
 **Test:** fresh DB seeds all keys; server boots with and without `LINKEDIN_MCP_DIR`.
 
 ### 8.2 MCP client wrapper
 
-- [ ] `apps/server/src/services/linkedinMcp.ts` — stdio MCP client (official `@modelcontextprotocol/sdk`): spawns `uv run --directory <LINKEDIN_MCP_DIR> -m linkedin_mcp_server`, manages process lifecycle (lazy start, restart on crash with backoff, clean shutdown)
-- [ ] Typed wrappers for the 8 tools we use (connect_with_person, send_message, reply_to_conversation, get_person_profile, get_company_employees, search_people, get_inbox, get_conversation); Zod-validate every response
-- [ ] Error taxonomy: map tool results to `ok | already_done | retriable | outcome_unknown | checkpoint` — `checkpoint` covers captcha/login-challenge/verification signals
-- [ ] `outcome_unknown` handling: never auto-retry; flag for state re-read (D11)
+- [x] `apps/server/src/services/linkedinMcp.ts` — stdio MCP client (official `@modelcontextprotocol/sdk`): spawns `uv run --directory <LINKEDIN_MCP_DIR> -m linkedin_mcp_server`, manages process lifecycle (lazy start, restart on crash with backoff, clean shutdown)
+- [x] Typed wrappers for the 8 tools we use (connect_with_person, send_message, reply_to_conversation, get_person_profile, get_company_employees, search_people, get_inbox, get_conversation); Zod-validate every response
+- [x] Error taxonomy: map tool results to `ok | already_done | retriable | outcome_unknown | checkpoint` — `checkpoint` covers captcha/login-challenge/verification signals
+- [x] `outcome_unknown` handling: never auto-retry; flag for state re-read (D11)
 
 **Tests:** unit with a fake MCP transport — happy paths, each error class, process-crash restart.
 
 ### 8.3 Scheduler + guardrails core
 
-- [ ] `apps/server/src/services/linkedinAutomation.ts` — single-flight scheduler loop: pick next due action (connect → DM → follow-up priority), check kill switch, check window, check caps, execute via 8.2, write events with `{ via: 'linkedin_mcp' }`, jittered sleep (3–12 min) between actions
-- [ ] Cap accounting from the `events` table (count today's/this week's `linkedin_connect_sent`/`linkedin_dm_sent`/`followup_sent` with via=linkedin_mcp) — no new table
-- [ ] Circuit breaker: on `checkpoint` / `send_failed` / `outcome_unknown` → set `linkedin.automation_enabled=false` + `linkedin.automation_paused_reason`, stop loop
-- [ ] `POST /api/linkedin-automation/pause` + `/resume` routes; status included in a `GET /api/linkedin-automation/status` payload (enabled, paused reason, today's cap usage, next scheduled action)
+- [x] `apps/server/src/services/linkedinAutomation.ts` — single-flight scheduler loop: pick next due action (connect → DM → follow-up priority), check kill switch, check window, check caps, execute via 8.2, write events with `{ via: 'linkedin_mcp' }`, jittered sleep (3–12 min) between actions
+- [x] Cap accounting from the `events` table (count today's/this week's `linkedin_connect_sent`/`linkedin_dm_sent`/`followup_sent` with via=linkedin_mcp) — no new table
+- [x] Circuit breaker: on `checkpoint` / `send_failed` / `outcome_unknown` → set `linkedin.automation_enabled=false` + `linkedin.automation_paused_reason`, stop loop
+- [x] `POST /api/linkedin-automation/pause` + `/resume` routes; status included in a `GET /api/linkedin-automation/status` payload (enabled, paused reason, today's cap usage, next scheduled action)
 
 **Tests:** integration with mocked MCP client — caps block the Nth action, window blocks outside hours, breaker trips and stays tripped, kill switch respected mid-queue.
 
