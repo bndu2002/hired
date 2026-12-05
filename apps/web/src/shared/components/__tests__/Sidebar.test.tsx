@@ -1,7 +1,15 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Sidebar, NAV_ITEMS } from '../Sidebar.js';
+
+// The provider-credits card (Phase 6.4) fetches through apiFetch; keep the
+// smoke test hermetic.
+vi.mock('../../api/client.js', () => ({
+  apiFetch: vi.fn(async () => ({ providers: [], cachedAt: '' })),
+  ApiError: class ApiError extends Error {},
+}));
 
 /**
  * Phase 1.5 smoke test — proves the test harness (vitest + jsdom +
@@ -11,9 +19,13 @@ import { Sidebar, NAV_ITEMS } from '../Sidebar.js';
 describe('Sidebar', () => {
   it('renders the brand and every top-level nav item', () => {
     render(
-      <MemoryRouter>
-        <Sidebar />
-      </MemoryRouter>,
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter>
+          <Sidebar />
+        </MemoryRouter>
+      </QueryClientProvider>,
     );
 
     expect(screen.getByText('Hired')).toBeInTheDocument();
