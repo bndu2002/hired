@@ -121,12 +121,31 @@ describe('nextLinkedinStatus — happy path transitions', () => {
     ).toBe('SKIPPED');
   });
 
-  it('queue_skipped(connect) is a no-op in v1 (Connect-side skip not wired)', () => {
-    // The payload discriminates: kind:'dm' flips to SKIPPED, kind:'connect'
-    // passes through as a no-op until a Connect-tab Skip CTA ships.
+  it('CONNECT_DRAFTED + queue_skipped(connect) → SKIPPED (phase-8.4 automation)', () => {
+    // The D11 connect automation writes this when the MCP reports the
+    // profile can never take a connection request (follow_only,
+    // connect_unavailable, …) or the stored URL has no usable username.
     expect(
       nextLinkedinStatus('CONNECT_DRAFTED', queueSkipped('connect')),
-    ).toBe('CONNECT_DRAFTED');
+    ).toBe('SKIPPED');
+  });
+
+  it('SKIPPED + queue_skipped(connect) → SKIPPED (idempotent)', () => {
+    expect(
+      nextLinkedinStatus('SKIPPED', queueSkipped('connect')),
+    ).toBe('SKIPPED');
+  });
+
+  it('CONNECT_SENT + queue_skipped(connect) throws (invite already out)', () => {
+    expect(() =>
+      nextLinkedinStatus('CONNECT_SENT', queueSkipped('connect')),
+    ).toThrow(/illegal transition/);
+  });
+
+  it('PENDING + queue_skipped(connect) throws (nothing drafted to skip)', () => {
+    expect(() =>
+      nextLinkedinStatus('PENDING', queueSkipped('connect')),
+    ).toThrow(/illegal transition/);
   });
 
   it('CONNECTED + queue_skipped(dm) throws (no DM has been drafted yet)', () => {

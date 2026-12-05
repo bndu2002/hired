@@ -63,9 +63,22 @@ export interface EventPayloads {
 
   // LinkedIn path (Flow B)
   linkedin_connect_drafted: Record<string, never>;        // no payload needed
-  linkedin_connect_sent: Record<string, never>;
+  linkedin_connect_sent: {
+    /** 'linkedin_mcp' when the D11 automation sent it; absent for manual
+     *  Queue sends. Cap accounting filters on this (design.md § 11). */
+    via?: 'linkedin_mcp';
+    /** Raw `connect_with_person` status for the audit trail — 'connected'
+     *  (this call sent it), 'pending' (invite was already outstanding),
+     *  'already_connected' / 'accepted' (event is synthesized so the log
+     *  reads drafted → sent → accepted). */
+    mcpStatus?: string;
+  };
   linkedin_acceptance_detected: {
-    fromGmailMessageId: string;
+    /** Set when detected from a LinkedIn notification email (Gmail poller). */
+    fromGmailMessageId?: string;
+    /** Set when detected/synthesized by the D11 MCP automation instead. */
+    via?: 'linkedin_mcp';
+    mcpStatus?: string;
   };
   linkedin_dm_drafted: {
     renderedBody: string;
@@ -88,6 +101,10 @@ export interface EventPayloads {
   };
   queue_skipped: {
     kind: 'connect' | 'dm';
+    /** Why automation skipped it (the MCP status / human-readable cause);
+     *  absent when the user clicked Skip themselves. */
+    reason?: string;
+    via?: 'linkedin_mcp';
   };
   run_completed: Record<string, never>;
 }
