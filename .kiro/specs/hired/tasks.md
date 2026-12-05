@@ -559,6 +559,7 @@ Not blocking the 6-day interview target. Order these by whatever's biting hardes
 - [ ] **Scheduled runs** (Auto Run tab in Configure)
 - [ ] **Blocked Companies list**
 - [ ] **Dockerize** for easier re-deploy on a new machine
+- [ ] **Phase 9 (provision, owner-parked Dec 5 2026): assisted replies** — a reply box on each Responses card; the user authors (or picks a saved snippet, e.g. a resume LINK — the MCP has no file-upload tool), the agent sends via `reply_to_conversation` on the stored thread id. Same gate philosophy: human authors, agent delivers. Optional later: Gemini-suggested draft pre-fill (needs the explicit OK per templates.md). Deliberately NOT auto-reply — a canned answer to an engaged human is where automation reads as a bot. Address once real responses start flowing.
 
 ---
 
