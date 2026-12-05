@@ -375,12 +375,12 @@ Historical reference for what was planned:
 - Integration: send with 2 gmail + 1 linkedin → 2 emails sent (mocked), 1 draft queued
 - Integration: send with unverified-email + gmail = true → 400 validation error
 
-### 4.5 Gemini intent classification
+### 4.5 Gemini intent classification — shipped Dec 2026 with Phase 6 (branch feat/phase-6-reply-intelligence)
 
-- [ ] `services/gemini.ts` → `classifyReply(text): Promise<{ sentiment, intent }>`
-- [ ] Prompt lives as a versioned constant
-- [ ] Zod-validate the JSON response from Gemini
-- [ ] Fallback: 3 retries with exponential backoff → return `{ sentiment: 'NEGATIVE', intent: 'unclassified' }`
+- [x] `services/gemini.ts` → `classifyReply(text): Promise<{ sentiment, intent }>` (strict-JSON mode; model matches the discovery adapter's default)
+- [x] Prompt lives as a versioned constant (`CLASSIFY_PROMPT_VERSION = 'v1'`)
+- [x] Zod-validate the JSON response from Gemini
+- [x] Fallback: 3 retries with exponential backoff → return `{ sentiment: 'NEGATIVE', intent: 'unclassified' }` — with one deliberate deviation in `services/replyClassifier.ts`: the fallback is RETURNED but never PERSISTED (a made-up NEGATIVE would poison the Responses pills); the contact stays unclassified and the poller's backfill pass (batch 5/cycle) retries later. Wired into both reply detectors: the D11 MCP poller (inline on detection + backfill) and the Gmail inbound poller (both reply branches, which now also store the body preview as the snippet instead of '').
 
 **Tests:**
 - Unit: parse Gemini's response format
@@ -479,10 +479,10 @@ Historical reference for what was planned:
 
 ### 6.1 Responses tab
 
-- [ ] `features/my-activity/ResponsesTab.tsx` — grouped by job, each group shows positive/negative counts, expandable to show each reply with intent label and View Thread link
-- [ ] `GET /api/activity?filter=replied` endpoint
-- [ ] Filter: Reply Type (Positive / Negative / All)
-- [ ] "View thread" opens Gmail web interface (or links to LinkedIn if that channel)
+- [x] ~~`features/my-activity/ResponsesTab.tsx`~~ shipped in 8.8 as `ResponsesView` inside MyActivityPage — grouped by job, positive/negative counts, expandable reply cards with intent label
+- [x] ~~`GET /api/activity?filter=replied`~~ intentionally skipped: filtering is client-side on the single `/api/activity` payload (small data volumes; same call the other tabs use)
+- [x] Filter: Reply Type (Positive / Negative / All) — unclassified replies appear under All only
+- [x] "View thread" — deep link to the LinkedIn messaging thread when the thread id is known (stored by the D11 reply poller / DM send). Gmail-thread links deferred until Gmail dispatch (4.4) ships.
 
 **Tests:**
 - Integration: endpoint filters correctly
@@ -490,9 +490,9 @@ Historical reference for what was planned:
 
 ### 6.2 Interviews tab
 
-- [ ] `features/my-activity/InterviewsTab.tsx` — list of runs where `marked_as_interview = true`
-- [ ] On My Activity row: "Mark as Interview" button → `PATCH /api/activity/:runId` with `{ markedAsInterview: true }` → writes `marked_as_interview` event
-- [ ] "Unmark" to toggle back
+- [x] Interviews tab — the existing tab filter lists flagged jobs (no separate component needed)
+- [x] On My Activity row: "Mark as Interview" star toggle → `PATCH /api/activity/:runId` with `{ markedAsInterview }` ~~→ writes `marked_as_interview` event~~ (deviation: events require a contact_id and this is a run-level fact — the column is the record)
+- [x] "Unmark" to toggle back (same star)
 
 **Tests:**
 - Integration: PATCH toggles field
@@ -500,9 +500,9 @@ Historical reference for what was planned:
 
 ### 6.3 Daily cap counter
 
-- [ ] Top bar shows `N/4 today` with info tooltip explaining the cap
-- [ ] `GET /api/daily-cap` returns `{ used, max }`
-- [ ] Run Agent button disabled when `used >= max`, tooltip explains "Resets tomorrow at midnight local"
+- [x] Top bar shows `N/4 today` with info tooltip explaining the cap (amber at cap)
+- [x] `GET /api/daily-cap` returns `{ used, max }`
+- [x] Run Agent button disabled when `used >= max`, tooltip explains "Resets tomorrow at midnight local"
 
 **Tests:**
 - Component: counter updates after each run
@@ -510,9 +510,9 @@ Historical reference for what was planned:
 
 ### 6.4 Provider credits telemetry card
 
-- [ ] Sidebar card below nav items: list each registered adapter with `used / monthly_quota` or "unlimited"
-- [ ] `GET /api/provider-credits` returns the `provider_credits` table
-- [ ] Visual: progress bar per provider, red at > 80% used
+- [x] Sidebar card below nav items: each registered adapter with credits remaining ('–' = provider exposes no usage endpoint)
+- [x] `GET /api/provider-credits` ~~returns the `provider_credits` table~~ (deviation: live self-report via each adapter's `estimateCreditsRemaining()` — the providers' own usage APIs are truth, not an estimate; per-adapter 5s timebox, 10-min server cache. The table stays unused.)
+- [x] Visual: ~~progress bar~~ remaining-count per provider, amber under 20 credits (quotas aren't reliably known, so a percentage bar would be invented)
 
 **Tests:**
 - Component: renders known provider list
@@ -520,8 +520,8 @@ Historical reference for what was planned:
 
 ### 6.5 Toast notifications (dashboard side)
 
-- [ ] `shared/components/Toast.tsx` + `useToast` hook (the extension has its own Shadow-DOM toast; this is for in-dashboard events)
-- [ ] Fire toast on Send success/failure, on queue mark-sent, on reply classification
+- [x] `shared/components/Toast.tsx` + `useToast` hook (the extension has its own Shadow-DOM toast; this is for in-dashboard events)
+- [x] Fire toast on Send success/failure, queue mark-sent (connect + DM), DM/follow-up approvals, automation pause/resume. ~~on reply classification~~ — classification happens server-side in background polls, with no client push channel; the Responses tab's 30s refetch surfaces it instead.
 
 (The old "dead-scrape alarm banner" item was removed with D10 — the on-demand capture model surfaces scrape failures in the extension toast immediately; no separate dashboard alarm needed.)
 

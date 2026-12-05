@@ -21,6 +21,7 @@ import type {
 import { useDiscover, useSend } from '../../shared/api/agent.js';
 import { ApiError } from '../../shared/api/client.js';
 import { Button } from '../../shared/components/Button.js';
+import { useToast } from '../../shared/components/Toast.js';
 import { ChannelPicker } from './ChannelPicker.js';
 import { ContactList } from './ContactList.js';
 
@@ -57,6 +58,7 @@ export function RunPage() {
   const jobQuery = useJob(jobIdValid ? jobId : undefined);
   const discover = useDiscover();
   const send = useSend();
+  const { toast } = useToast();
 
   const [channels, setChannels] = useState<Channels>('both');
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(new Set());
@@ -256,14 +258,25 @@ export function RunPage() {
                       channels === 'gmail' || channels === 'both';
                     const linkedin =
                       channels === 'linkedin' || channels === 'both';
-                    send.mutate({
-                      runId: discover.data.runId,
-                      selections: Array.from(selectedIds).map((contactId) => ({
-                        contactId,
-                        gmail,
-                        linkedin,
-                      })),
-                    });
+                    send.mutate(
+                      {
+                        runId: discover.data.runId,
+                        selections: Array.from(selectedIds).map((contactId) => ({
+                          contactId,
+                          gmail,
+                          linkedin,
+                        })),
+                      },
+                      {
+                        onSuccess: () =>
+                          toast(
+                            'success',
+                            `Sent — ${selectedIds.size} contact${selectedIds.size === 1 ? '' : 's'} queued for outreach.`,
+                          ),
+                        onError: (err) =>
+                          toast('error', `Send failed: ${err.message}`),
+                      },
+                    );
                   }}
                 >
                   {send.isPending
