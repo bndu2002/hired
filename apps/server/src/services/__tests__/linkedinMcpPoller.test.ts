@@ -96,6 +96,7 @@ function makeFixture(options: FixtureOptions = {}) {
       return 'classified';
     },
     backfillClassifications: async () => 0,
+    sweepExpired: async () => ({ connectsExpired: 0, repliesExpired: 0 }),
     now: () => new Date(2026, 11, 3, 12, 0), // Thu Dec 3 2026, noon — in window
     random: () => 0,
   };

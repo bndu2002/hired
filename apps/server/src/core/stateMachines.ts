@@ -49,7 +49,8 @@ const LINKEDIN_TRANSITIONS: Readonly<
     | 'linkedin_acceptance_detected'
     | 'linkedin_dm_drafted'
     | 'linkedin_dm_approved'
-    | 'linkedin_dm_sent',
+    | 'linkedin_dm_sent'
+    | 'outreach_expired',
     { readonly from: ReadonlySet<LinkedinStatus>; readonly to: LinkedinStatus }
   >
 > = {
@@ -75,7 +76,11 @@ const LINKEDIN_TRANSITIONS: Readonly<
     // a `linkedin_connect_sent` event right before the acceptance so the
     // append-only log still reads: drafted → sent → accepted. See
     // design.md § 11 'Changed from spec'.
-    from: new Set(['CONNECT_DRAFTED', 'CONNECT_SENT']),
+    // DECLINED is included for RESURRECTION (expiry hygiene): LinkedIn
+    // invites stay live for months, so an acceptance can land long after
+    // the expiry sweep stopped polling the contact. The Gmail notification
+    // path still catches it, and the contact comes back to life here.
+    from: new Set(['CONNECT_DRAFTED', 'CONNECT_SENT', 'DECLINED']),
     to: 'CONNECTED',
   },
   linkedin_dm_drafted: {
@@ -94,16 +99,26 @@ const LINKEDIN_TRANSITIONS: Readonly<
     from: new Set(['CONNECTED', 'DM_DRAFTED', 'DM_APPROVED']),
     to: 'DM_SENT',
   },
+  outreach_expired: {
+    // Lifecycle hygiene: unaccepted invites and silent conversations stop
+    // being polled. The expiry sweep (services/outreachExpiry.ts) is the
+    // only writer. DECLINED is resurrectable — see the acceptance/reply
+    // from-sets below.
+    from: new Set(['CONNECT_SENT', 'DM_SENT']),
+    to: 'DECLINED',
+  },
 };
 
 /** Statuses from which a received DM counts as a reply. DM_APPROVED is
  *  included: they can message us first while our approved DM waits its
- *  turn in the send queue. */
+ *  turn in the send queue. DECLINED is included for resurrection: a late
+ *  reply after the expiry sweep gave up still counts. */
 const LINKEDIN_REPLY_FROM: ReadonlySet<LinkedinStatus> = new Set([
   'CONNECTED',
   'DM_DRAFTED',
   'DM_APPROVED',
   'DM_SENT',
+  'DECLINED',
   'REPLIED',
 ]);
 

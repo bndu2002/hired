@@ -46,6 +46,9 @@ function dmApproved(): AppEvent {
     payload: { approvedText: 'approved text' },
   };
 }
+function expired(reason: 'connect_not_accepted' | 'no_reply'): AppEvent {
+  return { type: 'outreach_expired', payload: { reason, afterDays: 30 } };
+}
 function queueSkipped(kind: 'connect' | 'dm'): AppEvent {
   return { type: 'queue_skipped', payload: { kind } };
 }
@@ -190,6 +193,39 @@ describe('nextLinkedinStatus — happy path transitions', () => {
     expect(() => nextLinkedinStatus('DM_SENT', dmApproved())).toThrow(
       /illegal transition/,
     );
+  });
+
+  // ── outreach expiry + resurrection (lifecycle hygiene) ──
+
+  it('CONNECT_SENT + outreach_expired → DECLINED (invite never accepted)', () => {
+    expect(nextLinkedinStatus('CONNECT_SENT', expired('connect_not_accepted'))).toBe(
+      'DECLINED',
+    );
+  });
+
+  it('DM_SENT + outreach_expired → DECLINED (conversation went silent)', () => {
+    expect(nextLinkedinStatus('DM_SENT', expired('no_reply'))).toBe('DECLINED');
+  });
+
+  it('DECLINED + outreach_expired → DECLINED (idempotent re-sweep)', () => {
+    expect(nextLinkedinStatus('DECLINED', expired('no_reply'))).toBe('DECLINED');
+  });
+
+  it('outreach_expired from CONNECTED or REPLIED throws (live contacts never expire)', () => {
+    expect(() => nextLinkedinStatus('CONNECTED', expired('no_reply'))).toThrow(
+      /illegal transition/,
+    );
+    expect(() => nextLinkedinStatus('REPLIED', expired('no_reply'))).toThrow(
+      /illegal transition/,
+    );
+  });
+
+  it('RESURRECTION: DECLINED + acceptance → CONNECTED (late accept after expiry)', () => {
+    expect(nextLinkedinStatus('DECLINED', acceptance())).toBe('CONNECTED');
+  });
+
+  it('RESURRECTION: DECLINED + reply(linkedin) → REPLIED (late reply after expiry)', () => {
+    expect(nextLinkedinStatus('DECLINED', reply('linkedin'))).toBe('REPLIED');
   });
 
   it('CONNECTED + queue_skipped(dm) throws (no DM has been drafted yet)', () => {

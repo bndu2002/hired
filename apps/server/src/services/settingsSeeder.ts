@@ -130,6 +130,13 @@ export const SETTING_KEYS = {
    *  the beginning". */
   linkedinPollAcceptanceCursor: 'linkedin.poll.acceptance_cursor',
   linkedinPollReplyCursor: 'linkedin.poll.reply_cursor',
+  /** Lifecycle expiry windows (calendar days). Unaccepted invites stop
+   *  being polled after the connect window (spec § 6: "30 days silent →
+   *  DECLINED"); silent conversations after the reply window, counted
+   *  from the LAST outbound (DM or follow-up), and only once the
+   *  follow-up flow has finished. */
+  linkedinExpireConnectAfterDays: 'linkedin.expire.connect_after_days',
+  linkedinExpireReplyAfterDays: 'linkedin.expire.reply_after_days',
 } as const;
 
 // ─── seeder ─────────────────────────────────────────────────────────────────
@@ -172,6 +179,8 @@ export async function seedDefaultSettings(): Promise<void> {
     // Empty on purpose — resolved from the live LinkedIn session by the
     // poller (get_my_profile), never guessed.
     { key: SETTING_KEYS.linkedinSelfDisplayName, value: '' },
+    { key: SETTING_KEYS.linkedinExpireConnectAfterDays, value: '30' },
+    { key: SETTING_KEYS.linkedinExpireReplyAfterDays, value: '14' },
   ];
 
   let insertedCount = 0;
