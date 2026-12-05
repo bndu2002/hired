@@ -45,6 +45,7 @@ function makeFixture(options: FixtureOptions = {}) {
   const drafts: number[] = [];
   const breakerReasons: string[] = [];
   const followupDetectRuns = { count: 0 };
+  const classifyCalls: Array<{ contactId: number; text: string }> = [];
 
   const mcp: PollerMcp | null =
     options.mcp === null
@@ -90,6 +91,11 @@ function makeFixture(options: FixtureOptions = {}) {
       followupDetectRuns.count += 1;
       return 0;
     },
+    classifyReply: async (contactId, text) => {
+      classifyCalls.push({ contactId, text });
+      return 'classified';
+    },
+    backfillClassifications: async () => 0,
     now: () => new Date(2026, 11, 3, 12, 0), // Thu Dec 3 2026, noon — in window
     random: () => 0,
   };
@@ -102,6 +108,7 @@ function makeFixture(options: FixtureOptions = {}) {
     drafts,
     breakerReasons,
     followupDetectRuns,
+    classifyCalls,
   };
 }
 
@@ -383,6 +390,19 @@ describe('poller — thread ids + replies', () => {
       expect(event.payload.snippet).toBe('Sure, I will refer you!');
       expect(event.payload.threadSnapshot).toContain('Sure, I will refer you!');
     }
+  });
+
+  it('a detected reply is classified inline with its snippet (Phase 6)', async () => {
+    const f = makeFixture({
+      contacts: [contact(1, 'DM_SENT', { linkedinThreadId: '2-abc==' })],
+      mcp: { getConversation: async () => CONV_WITH_REPLY },
+    });
+
+    await f.poller.runPollCycle();
+
+    expect(f.classifyCalls).toEqual([
+      { contactId: 1, text: 'Sure, I will refer you!' },
+    ]);
   });
 
   it('known thread id → no inbox call, straight to the conversation', async () => {

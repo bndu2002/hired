@@ -356,6 +356,40 @@ export async function updateSelection(
 }
 
 /**
+ * Store the Gemini reply classification on the contact row (Phase 6 /
+ * spec § 4.5). Derived cache — the `reply_classified` event is the truth.
+ */
+export async function updateClassification(
+  contactId: number,
+  sentiment: 'POSITIVE' | 'NEGATIVE',
+  intentLabel: string,
+): Promise<void> {
+  await pool.query(
+    `UPDATE contacts
+        SET sentiment    = $2,
+            intent_label = $3
+      WHERE id = $1`,
+    [contactId, sentiment, intentLabel],
+  );
+}
+
+/**
+ * Replied contacts (either channel) that never got classified — the
+ * classification backfill's work queue. Covers replies recorded before
+ * classification shipped and any reply whose inline classify call died
+ * mid-flight.
+ */
+export async function listRepliedUnclassified(): Promise<Contact[]> {
+  const result = await pool.query<ContactRow>(
+    `SELECT * FROM contacts
+      WHERE (linkedin_status = 'REPLIED' OR gmail_status = 'REPLIED')
+        AND sentiment IS NULL
+      ORDER BY id`,
+  );
+  return result.rows.map(rowToContact);
+}
+
+/**
  * Store the LinkedIn messaging thread id once discovered (D11 § 8.5). Does
  * NOT bump last_activity — learning a thread id is bookkeeping, not outreach
  * activity, and the 30-days-silent DECLINED timer keys off last_activity.

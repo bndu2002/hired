@@ -230,7 +230,12 @@ export function parseConversationForReply(
       continue;
     }
     skipIfEquals = null;
-    const chip = line.match(/^Reply to conversation with [“"](.+)[”"]$/);
+    // Explicit annotation: chip feeds skipIfEquals, whose narrowing feeds
+    // back into `line` via the === check above — without the annotation,
+    // TS sees a circular inference and errors with TS7022.
+    const chip: RegExpMatchArray | null = line.match(
+      /^Reply to conversation with [“"](.+)[”"]$/,
+    );
     if (chip) {
       skipIfEquals = chip[1] ?? null;
       continue;

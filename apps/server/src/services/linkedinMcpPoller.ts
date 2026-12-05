@@ -58,6 +58,7 @@ import * as settingRepo from '../db/repositories/setting.repo.js';
 import { logger } from '../logger.js';
 import { autoDraftDmForContact } from './dmDraftRenderer.js';
 import { detectAndDraftFollowups } from './followups.js';
+import { backfillUnclassified, classifyAndRecord } from './replyClassifier.js';
 import { automationScheduler } from './linkedinAutomation.js';
 import {
   classifyToolError,
@@ -129,6 +130,10 @@ export interface PollerDeps {
   readonly tripBreaker: (reason: string) => Promise<void>;
   /** Draft due follow-ups (§ 8.7). Pure DB work; returns the drafted count. */
   readonly detectFollowups: (now: Date) => Promise<number>;
+  /** Classify a freshly detected reply (Phase 6). Must never throw. */
+  readonly classifyReply: (contactId: number, text: string) => Promise<unknown>;
+  /** Classify replied-but-unclassified backlog (Phase 6). Returns count. */
+  readonly backfillClassifications: () => Promise<number>;
   readonly now?: () => Date;
   readonly random?: () => number;
 }
@@ -151,6 +156,8 @@ function defaultDeps(): PollerDeps {
     getMcp: getLinkedInMcp,
     tripBreaker: (reason) => automationScheduler.tripBreaker(reason),
     detectFollowups: detectAndDraftFollowups,
+    classifyReply: (contactId, text) => classifyAndRecord(contactId, text),
+    backfillClassifications: () => backfillUnclassified(),
   };
 }
 
@@ -167,6 +174,7 @@ export interface PollCycleResult {
   readonly replies: number;
   readonly threadIdsResolved: number;
   readonly followupsDrafted?: number;
+  readonly classified?: number;
   readonly reason?: string;
 }
 
@@ -479,6 +487,9 @@ export class LinkedInMcpPoller {
         { contactId: contact.id, threadId },
         'linkedin poll: reply detected via MCP inbox',
       );
+      // Inline classification (Phase 6). Non-fatal by contract — a Gemini
+      // outage leaves the contact unclassified for the backfill pass.
+      await this.deps.classifyReply(contact.id, parse.snippet);
     }
     return found;
   }
@@ -538,12 +549,23 @@ export class LinkedInMcpPoller {
         logger.error({ err }, 'linkedin poll: follow-up detection failed');
       }
 
+      // Pass E: classification backfill (Phase 6) — DB + Gemini only.
+      // Catches replies recorded before classification shipped and inline
+      // calls that fell back during a Gemini outage.
+      let classified = 0;
+      try {
+        classified = await this.deps.backfillClassifications();
+      } catch (err) {
+        logger.error({ err }, 'linkedin poll: classification backfill failed');
+      }
+
       return {
         kind: 'completed',
         acceptances,
         replies,
         threadIdsResolved,
         followupsDrafted,
+        classified,
       };
     } catch (err) {
       if (err instanceof BreakerTrippedSignal) {
