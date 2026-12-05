@@ -632,9 +632,10 @@ Not blocking the 6-day interview target. Order these by whatever's biting hardes
 
 ### 8.8 My Activity integration
 
-- [ ] Timeline rows for the new events: `followup_sent` → `Follow-up` (the brief's vocabulary already reserves it); approval events stay filtered out (internal)
-- [ ] Responses tab (folds in Phase 6.1, per the Oct 31 SS): grouped by job, positive/negative count pills, per-reply card with sentiment badge + intent label + expandable full thread from the stored conversation snapshots
-- [ ] Automation status surfaced in the top bar or My Activity header (small "automation: on/paused" chip)
+- [x] Timeline rows for the new events: `followup_sent` → `Follow-up` (the brief's vocabulary already reserves it); approval events stay filtered out (internal)
+- [x] Responses tab (folds in Phase 6.1, per the Oct 31 SS): grouped by job, positive/negative count pills, per-reply card with sentiment badge + intent label + expandable full thread from the stored conversation snapshots
+- [x] Automation status surfaced in the top bar or My Activity header (small "automation: on/paused" chip)
+- Implementation notes (as built, Dec 2026): `ActivityContactView` gained `sentiment`/`intentLabel` (contact columns — null until Phase 6 classification ships; UI shows an honest UNCLASSIFIED badge) and `reply` (count, lastAt, lastSnippet, threadSnapshot aggregated from `reply_received` events). The Responses tab renders a dedicated job-grouped card view; the All Activity table is unchanged. The automation chip reads the § 8.3 status endpoint and renders only when MCP is configured.
 
 **Tests:** component — timeline renders Follow-up row; Responses groups and expands threads.
 
