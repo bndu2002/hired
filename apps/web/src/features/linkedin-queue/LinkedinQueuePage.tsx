@@ -2,14 +2,25 @@ import { useState } from 'react';
 import {
   AlertCircle,
   Check,
+  CheckCheck,
   Clipboard,
   ClipboardCheck,
   ExternalLink,
   Linkedin,
   Loader2,
+  Pause,
+  Play,
   Send,
   Ban,
+  Zap,
 } from 'lucide-react';
+import { useApproveDm } from '../../shared/api/approvals.js';
+import {
+  useAutomationStatus,
+  usePauseAutomation,
+  useResumeAutomation,
+  type AutomationStatus,
+} from '../../shared/api/linkedinAutomation.js';
 import {
   useLinkedinQueue,
   useMarkSent,
@@ -22,22 +33,24 @@ import { Badge } from '../../shared/components/Badge.js';
 import { Button } from '../../shared/components/Button.js';
 
 /**
- * LinkedIn Queue — the control surface for D1-compliant outreach.
+ * LinkedIn Queue / Approvals — the control surface for LinkedIn outreach.
  *
- * Two tabs:
- *   Connect : contacts in CONNECT_DRAFTED. Vandana opens LinkedIn, sends
- *             the connect request manually, hits "Mark sent" here.
- *   DM      : contacts in DM_DRAFTED (the inbound poller auto-rendered
- *             their draft when their acceptance email landed). Vandana
- *             copies the draft, opens LinkedIn messaging, pastes + sends,
- *             hits "Mark sent" here.
+ * Two modes, decided by the D11 automation status (§ 8.6):
  *
- * Nothing on this page clicks LinkedIn or scripts the browser (D1).
- * Opening the profile uses a plain `window.open` into a new tab; the user
- * is in control of every network interaction on linkedin.com itself.
+ *   AUTOMATION MODE (MCP configured + kill switch on):
+ *     Connect : contacts in CONNECT_DRAFTED are queued for auto-send — the
+ *               Run modal's Send was their bulk approval (bare connects
+ *               carry no message). Cards are informational.
+ *     DM      : drafts wait for the human gate. The text is editable
+ *               inline; "Approve" stores the EXACT text and the scheduler
+ *               sends it within caps/window/jitter. Approved-but-unsent
+ *               DMs stay visible and cancellable.
  *
- * The page re-fetches every 10s so a newly-arrived acceptance (which the
- * server poll detects within 60s) surfaces here within a tick or two.
+ *   MANUAL MODE (automation off or MCP not configured):
+ *     The original D1 flow — open LinkedIn yourself, send, mark it here.
+ *
+ * The status banner (pause/resume, paused reason, cap usage) renders
+ * whenever the MCP server is configured, in both modes.
  */
 
 type Tab = 'connect' | 'dm';
@@ -45,19 +58,30 @@ type Tab = 'connect' | 'dm';
 export function LinkedinQueuePage() {
   const [activeTab, setActiveTab] = useState<Tab>('connect');
   const queueQuery = useLinkedinQueue();
+  const statusQuery = useAutomationStatus();
+
+  const status = statusQuery.data;
+  const automationOn = status?.mcpConfigured === true && status.enabled;
 
   const connectCount = queueQuery.data?.connect.length ?? 0;
-  const dmCount = queueQuery.data?.dm.length ?? 0;
+  const dmCount =
+    (queueQuery.data?.dm.length ?? 0) +
+    (queueQuery.data?.approvedDm.length ?? 0);
 
   return (
     <div className="mx-auto max-w-3xl px-6 py-8">
       <header className="mb-6">
-        <h1 className="text-xl font-semibold text-slate-900">LinkedIn Queue</h1>
+        <h1 className="text-xl font-semibold text-slate-900">
+          {automationOn ? 'LinkedIn Approvals' : 'LinkedIn Queue'}
+        </h1>
         <p className="mt-1 text-sm text-slate-500">
-          Open each profile on LinkedIn, send the connect request or paste the
-          draft, then mark it sent here. Nothing is sent automatically.
+          {automationOn
+            ? 'Connects send automatically. DMs wait here for your approval — edit the text if you like, then approve; the agent sends it for you.'
+            : 'Open each profile on LinkedIn, send the connect request or paste the draft, then mark it sent here. Nothing is sent automatically.'}
         </p>
       </header>
+
+      {status?.mcpConfigured === true && <AutomationBanner status={status} />}
 
       <TabStrip
         activeTab={activeTab}
@@ -73,9 +97,100 @@ export function LinkedinQueuePage() {
       {queueQuery.isPending ? (
         <LoadingState />
       ) : activeTab === 'connect' ? (
-        <ConnectList items={queueQuery.data?.connect ?? []} />
+        <ConnectList
+          items={queueQuery.data?.connect ?? []}
+          automationOn={automationOn}
+        />
       ) : (
-        <DmList items={queueQuery.data?.dm ?? []} />
+        <DmList
+          items={queueQuery.data?.dm ?? []}
+          approvedItems={queueQuery.data?.approvedDm ?? []}
+          automationOn={automationOn}
+        />
+      )}
+    </div>
+  );
+}
+
+// ─── automation banner ──────────────────────────────────────────────────────
+
+function capLine(status: AutomationStatus): string {
+  const c = status.caps.connects;
+  const d = status.caps.dms;
+  const week =
+    c.usedThisWeek !== undefined && c.weekLimit !== undefined
+      ? ` (${c.usedThisWeek}/${c.weekLimit} this week)`
+      : '';
+  return `Connects ${c.usedToday}/${c.dayLimit} today${week} · DMs ${d.usedToday}/${d.dayLimit} today`;
+}
+
+function AutomationBanner({ status }: { readonly status: AutomationStatus }) {
+  const pause = usePauseAutomation();
+  const resume = useResumeAutomation();
+
+  if (status.enabled) {
+    return (
+      <div className="mb-6 flex flex-wrap items-center gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+        <Zap className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <span className="font-semibold">Automation on.</span>{' '}
+          {status.withinWindow
+            ? `Sending inside ${status.sendWindow}.`
+            : `Outside the ${status.sendWindow} window — sends resume when it opens.`}
+          <div className="mt-0.5 text-xs text-emerald-700">
+            {capLine(status)}
+          </div>
+        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={pause.isPending}
+          leading={
+            pause.isPending ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+            )
+          }
+          onClick={() => pause.mutate({ reason: 'paused by user' })}
+        >
+          Pause
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mb-6 flex flex-wrap items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+      <Pause className="h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <span className="font-semibold">Automation paused.</span>{' '}
+        Manual queue flow is active below.
+        {status.pausedReason && (
+          <div className="mt-0.5 break-words text-xs text-amber-800">
+            Reason: {status.pausedReason}
+          </div>
+        )}
+      </div>
+      <Button
+        variant="primary"
+        size="sm"
+        disabled={resume.isPending}
+        leading={
+          resume.isPending ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Play className="h-3.5 w-3.5" aria-hidden="true" />
+          )
+        }
+        onClick={() => resume.mutate()}
+      >
+        Resume
+      </Button>
+      {resume.isError && (
+        <div className="w-full text-xs text-rose-700">
+          Couldn't resume: {resume.error.message}
+        </div>
       )}
     </div>
   );
@@ -156,7 +271,13 @@ function TabButton({ active, onClick, label, count }: TabButtonProps) {
 
 // ─── lists ──────────────────────────────────────────────────────────────────
 
-function ConnectList({ items }: { readonly items: readonly QueueConnectItem[] }) {
+function ConnectList({
+  items,
+  automationOn,
+}: {
+  readonly items: readonly QueueConnectItem[];
+  readonly automationOn: boolean;
+}) {
   if (items.length === 0) {
     return (
       <EmptyState
@@ -169,15 +290,23 @@ function ConnectList({ items }: { readonly items: readonly QueueConnectItem[] })
     <ul className="space-y-3">
       {items.map((item) => (
         <li key={item.contactId}>
-          <ConnectCard item={item} />
+          <ConnectCard item={item} automationOn={automationOn} />
         </li>
       ))}
     </ul>
   );
 }
 
-function DmList({ items }: { readonly items: readonly QueueDmItem[] }) {
-  if (items.length === 0) {
+function DmList({
+  items,
+  approvedItems,
+  automationOn,
+}: {
+  readonly items: readonly QueueDmItem[];
+  readonly approvedItems: readonly QueueDmItem[];
+  readonly automationOn: boolean;
+}) {
+  if (items.length === 0 && approvedItems.length === 0) {
     return (
       <EmptyState
         title="No DMs ready to send"
@@ -186,17 +315,39 @@ function DmList({ items }: { readonly items: readonly QueueDmItem[] }) {
     );
   }
   return (
-    <ul className="space-y-3">
-      {items.map((item) => (
-        <li key={item.contactId}>
-          <DmCard item={item} />
-        </li>
-      ))}
-    </ul>
+    <div className="space-y-6">
+      {items.length > 0 && (
+        <ul className="space-y-3">
+          {items.map((item) => (
+            <li key={item.contactId}>
+              {automationOn ? (
+                <ApprovalDmCard item={item} />
+              ) : (
+                <DmCard item={item} />
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {approvedItems.length > 0 && (
+        <section>
+          <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+            Approved — waiting to send
+          </h2>
+          <ul className="space-y-3">
+            {approvedItems.map((item) => (
+              <li key={item.contactId}>
+                <ApprovedDmCard item={item} automationOn={automationOn} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
   );
 }
 
-// ─── cards ──────────────────────────────────────────────────────────────────
+// ─── shared card header ─────────────────────────────────────────────────────
 
 interface ContactHeaderProps {
   readonly name: string;
@@ -228,7 +379,15 @@ function ContactHeader({
   );
 }
 
-function ConnectCard({ item }: { readonly item: QueueConnectItem }) {
+// ─── connect card ───────────────────────────────────────────────────────────
+
+function ConnectCard({
+  item,
+  automationOn,
+}: {
+  readonly item: QueueConnectItem;
+  readonly automationOn: boolean;
+}) {
   const markSent = useMarkSent();
 
   return (
@@ -244,7 +403,13 @@ function ConnectCard({ item }: { readonly item: QueueConnectItem }) {
           companyName={item.companyName}
           jobTitle={item.jobTitle}
         />
-        <Badge tone="warning">CONNECT_DRAFTED</Badge>
+        {automationOn ? (
+          <Badge tone="success" title="The agent will send this bare connection request within your caps and send window.">
+            AUTO-SEND QUEUED
+          </Badge>
+        ) : (
+          <Badge tone="warning">CONNECT_DRAFTED</Badge>
+        )}
       </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -258,23 +423,25 @@ function ConnectCard({ item }: { readonly item: QueueConnectItem }) {
         >
           Open on LinkedIn
         </Button>
-        <Button
-          variant="primary"
-          size="sm"
-          leading={
-            markSent.isPending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Check className="h-3.5 w-3.5" aria-hidden="true" />
-            )
-          }
-          disabled={markSent.isPending}
-          onClick={() =>
-            markSent.mutate({ contactId: item.contactId, kind: 'connect' })
-          }
-        >
-          Mark connect sent
-        </Button>
+        {!automationOn && (
+          <Button
+            variant="primary"
+            size="sm"
+            leading={
+              markSent.isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              )
+            }
+            disabled={markSent.isPending}
+            onClick={() =>
+              markSent.mutate({ contactId: item.contactId, kind: 'connect' })
+            }
+          >
+            Mark connect sent
+          </Button>
+        )}
       </div>
 
       {markSent.isError && (
@@ -283,6 +450,186 @@ function ConnectCard({ item }: { readonly item: QueueConnectItem }) {
     </div>
   );
 }
+
+// ─── approval DM card (automation mode) ─────────────────────────────────────
+
+function ApprovalDmCard({ item }: { readonly item: QueueDmItem }) {
+  const approve = useApproveDm();
+  const markSkipped = useMarkSkipped();
+  const [text, setText] = useState(item.draft);
+  const [confirmingSkip, setConfirmingSkip] = useState(false);
+
+  const edited = text !== item.draft;
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white p-4">
+      <div className="flex items-start gap-3">
+        <Linkedin
+          className="mt-0.5 h-5 w-5 shrink-0 text-slate-400"
+          aria-hidden="true"
+        />
+        <ContactHeader
+          name={item.name}
+          title={item.title}
+          companyName={item.companyName}
+          jobTitle={item.jobTitle}
+        />
+        <Badge tone="info">AWAITING APPROVAL</Badge>
+      </div>
+
+      {/* Editable draft — what you approve is exactly what sends. */}
+      <textarea
+        className="mt-3 w-full resize-y rounded-md border border-slate-200 bg-slate-50 p-3 font-sans text-sm leading-relaxed text-slate-700 focus:border-slate-400 focus:outline-none"
+        rows={Math.min(10, Math.max(4, text.split('\n').length + 1))}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        aria-label={`DM draft for ${item.name}`}
+      />
+      <div className="mt-1 text-xs text-slate-400">
+        {edited ? 'Edited — the edited text is what will be sent.' : 'This exact text will be sent after you approve.'}
+      </div>
+
+      {confirmingSkip ? (
+        <SkipConfirmRow
+          name={item.name}
+          pending={markSkipped.isPending}
+          onCancel={() => setConfirmingSkip(false)}
+          onConfirm={() =>
+            markSkipped.mutate(
+              { contactId: item.contactId, kind: 'dm' },
+              { onSuccess: () => setConfirmingSkip(false) },
+            )
+          }
+        />
+      ) : (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Button
+            variant="primary"
+            size="sm"
+            leading={
+              approve.isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              )
+            }
+            disabled={approve.isPending || text.trim().length === 0}
+            onClick={() =>
+              approve.mutate({ contactId: item.contactId, text })
+            }
+          >
+            Approve — agent sends it
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            leading={<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={() =>
+              window.open(item.linkedinUrl, '_blank', 'noopener,noreferrer')
+            }
+          >
+            Open on LinkedIn
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            leading={<Ban className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={() => setConfirmingSkip(true)}
+            title="Decide not to send this DM. Marks the contact SKIPPED (terminal)."
+          >
+            Skip
+          </Button>
+        </div>
+      )}
+
+      {approve.isError && (
+        <div className="mt-3 flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <div>Couldn't approve. {approve.error.message}</div>
+        </div>
+      )}
+      {markSkipped.isError && (
+        <SkipErrorRow error={markSkipped.error} name={item.name} />
+      )}
+    </div>
+  );
+}
+
+// ─── approved DM card (queued for the scheduler) ────────────────────────────
+
+function ApprovedDmCard({
+  item,
+  automationOn,
+}: {
+  readonly item: QueueDmItem;
+  readonly automationOn: boolean;
+}) {
+  const markSkipped = useMarkSkipped();
+  const [confirmingSkip, setConfirmingSkip] = useState(false);
+
+  return (
+    <div className="rounded-lg border border-emerald-200 bg-white p-4">
+      <div className="flex items-start gap-3">
+        <Linkedin
+          className="mt-0.5 h-5 w-5 shrink-0 text-slate-400"
+          aria-hidden="true"
+        />
+        <ContactHeader
+          name={item.name}
+          title={item.title}
+          companyName={item.companyName}
+          jobTitle={item.jobTitle}
+        />
+        <Badge
+          tone="success"
+          title={
+            automationOn
+              ? 'The agent will send this within your caps and send window.'
+              : 'Approved, but automation is paused — it sends when you resume.'
+          }
+        >
+          {automationOn ? 'APPROVED — SENDING SOON' : 'APPROVED — PAUSED'}
+        </Badge>
+      </div>
+
+      <pre className="mt-3 whitespace-pre-wrap rounded-md border border-slate-100 bg-slate-50 p-3 font-sans text-sm leading-relaxed text-slate-700">
+        {item.draft}
+      </pre>
+
+      {confirmingSkip ? (
+        <SkipConfirmRow
+          name={item.name}
+          pending={markSkipped.isPending}
+          onCancel={() => setConfirmingSkip(false)}
+          onConfirm={() =>
+            markSkipped.mutate(
+              { contactId: item.contactId, kind: 'dm' },
+              { onSuccess: () => setConfirmingSkip(false) },
+            )
+          }
+        />
+      ) : (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            leading={<Ban className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={() => setConfirmingSkip(true)}
+            title="Cancel this approved DM before the agent sends it. Marks the contact SKIPPED (terminal)."
+          >
+            Cancel send
+          </Button>
+        </div>
+      )}
+
+      {markSkipped.isError && (
+        <SkipErrorRow error={markSkipped.error} name={item.name} />
+      )}
+    </div>
+  );
+}
+
+// ─── manual DM card (fallback mode — the original D1 flow) ──────────────────
 
 function DmCard({ item }: { readonly item: QueueDmItem }) {
   const markSent = useMarkSent();
@@ -330,52 +677,17 @@ function DmCard({ item }: { readonly item: QueueDmItem }) {
       </pre>
 
       {confirmingSkip ? (
-        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-rose-200 bg-rose-50 p-2 text-sm text-rose-800">
-          <span className="font-medium">Skip {item.name}?</span>
-          <span className="text-xs text-rose-700">
-            Status flips to SKIPPED. No DM will be sent.
-          </span>
-          <div className="ml-auto flex items-center gap-1.5">
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={markSkipped.isPending}
-              onClick={() => setConfirmingSkip(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              leading={
-                markSkipped.isPending ? (
-                  <Loader2
-                    className="h-3.5 w-3.5 animate-spin"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Ban className="h-3.5 w-3.5" aria-hidden="true" />
-                )
-              }
-              disabled={markSkipped.isPending}
-              onClick={() =>
-                markSkipped.mutate(
-                  { contactId: item.contactId, kind: 'dm' },
-                  {
-                    onSuccess: () => {
-                      // Invalidate will remove the card from the list;
-                      // local state reset is defensive in case the mutation
-                      // succeeds but the invalidation refetch takes a tick.
-                      setConfirmingSkip(false);
-                    },
-                  },
-                )
-              }
-            >
-              Yes, skip
-            </Button>
-          </div>
-        </div>
+        <SkipConfirmRow
+          name={item.name}
+          pending={markSkipped.isPending}
+          onCancel={() => setConfirmingSkip(false)}
+          onConfirm={() =>
+            markSkipped.mutate(
+              { contactId: item.contactId, kind: 'dm' },
+              { onSuccess: () => setConfirmingSkip(false) },
+            )
+          }
+        />
       ) : (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <Button
@@ -450,6 +762,47 @@ function DmCard({ item }: { readonly item: QueueDmItem }) {
 }
 
 // ─── sub-UI ────────────────────────────────────────────────────────────────
+
+function SkipConfirmRow({
+  name,
+  pending,
+  onCancel,
+  onConfirm,
+}: {
+  readonly name: string;
+  readonly pending: boolean;
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
+}) {
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-rose-200 bg-rose-50 p-2 text-sm text-rose-800">
+      <span className="font-medium">Skip {name}?</span>
+      <span className="text-xs text-rose-700">
+        Status flips to SKIPPED. No DM will be sent.
+      </span>
+      <div className="ml-auto flex items-center gap-1.5">
+        <Button variant="ghost" size="sm" disabled={pending} onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button
+          variant="danger"
+          size="sm"
+          leading={
+            pending ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+            )
+          }
+          disabled={pending}
+          onClick={onConfirm}
+        >
+          Yes, skip
+        </Button>
+      </div>
+    </div>
+  );
+}
 
 function EmptyState({
   title,

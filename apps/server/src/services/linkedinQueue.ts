@@ -121,6 +121,36 @@ export async function listDm(): Promise<QueueDmItem[]> {
   return items;
 }
 
+/**
+ * Approved DMs waiting for the automation scheduler to send (D11, § 8.6).
+ * The Approvals view lists them as "queued" cards — visible and cancellable
+ * (skip = un-approve) until the send actually happens.
+ */
+export async function listApprovedDm(): Promise<QueueDmItem[]> {
+  const rows = await contactRepo.listWithJobByLinkedinStatus('DM_APPROVED');
+  const items: QueueDmItem[] = [];
+  for (const r of rows) {
+    if (!r.linkedinUrl || !r.linkedinDmDraft) {
+      logger.error(
+        { contactId: r.id, hasUrl: r.linkedinUrl !== null },
+        'queue: DM_APPROVED contact missing url or draft — approval invariant violated',
+      );
+      continue;
+    }
+    items.push({
+      contactId: r.id,
+      name: r.name,
+      title: r.title,
+      linkedinUrl: r.linkedinUrl,
+      runId: r.runId,
+      companyName: r.job.companyName,
+      jobTitle: r.job.jobTitle,
+      draft: r.linkedinDmDraft,
+    });
+  }
+  return items;
+}
+
 // ─── mark-sent ──────────────────────────────────────────────────────────────
 
 export type MarkSentKind = 'connect' | 'dm';

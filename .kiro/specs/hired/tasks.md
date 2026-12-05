@@ -613,10 +613,11 @@ Not blocking the 6-day interview target. Order these by whatever's biting hardes
 
 ### 8.6 Approvals (the human gate)
 
-- [ ] `POST /api/approvals/:contactId/approve-dm` — body `{ text }` (user may have edited); writes `linkedin_dm_approved { approvedText }`, status → `DM_APPROVED`, updates `linkedin_dm_draft` to the approved text
-- [ ] Same for follow-ups (`approve-followup`)
-- [ ] Web: Approvals view (evolve `LinkedinQueuePage`) — pending DM/follow-up drafts with editable text, Approve / Skip buttons, automation status banner (paused reason, cap usage, next send ETA)
-- [ ] Manual fallback mode: when automation disabled, the old Queue flow renders instead (existing code)
+- [x] `POST /api/approvals/:contactId/approve-dm` — body `{ text }` (user may have edited); writes `linkedin_dm_approved { approvedText }`, status → `DM_APPROVED`, updates `linkedin_dm_draft` to the approved text
+- [ ] Same for follow-ups (`approve-followup`) — lands with § 8.7 beside the follow-up detector
+- [x] Web: Approvals view (evolve `LinkedinQueuePage`) — pending DM/follow-up drafts with editable text, Approve / Skip buttons, automation status banner (paused reason, cap usage, next send ETA)
+- [x] Manual fallback mode: when automation disabled, the old Queue flow renders instead (existing code)
+- Implementation notes (as built, Dec 2026): DM send provider (`dmAutomation.ts`) registered after connect; sends `contacts.linkedin_dm_draft` verbatim (the approvals service writes the approved text there BEFORE flipping status, so the sender can never read stale text); persists the send result's thread id for the § 8.5 reply poller. Queue GET gained `approvedDm` (DM_APPROVED rows) so approved-but-unsent DMs stay visible and cancellable (skip = un-approve, legal from DM_APPROVED). Banner renders whenever MCP is configured; page falls back to the manual flow whenever automation is off.
 
 **Tests:** integration — approve → DM_APPROVED → scheduler sends → DM_SENT; edited text is what sends; component tests for the view.
 

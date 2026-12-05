@@ -22,11 +22,12 @@ export const linkedinQueueRouter: RouterType = Router();
 
 linkedinQueueRouter.get('/', async (_req, res, next) => {
   try {
-    const [connect, dm] = await Promise.all([
+    const [connect, dm, approvedDm] = await Promise.all([
       linkedinQueue.listConnect(),
       linkedinQueue.listDm(),
+      linkedinQueue.listApprovedDm(),
     ]);
-    res.json({ connect, dm });
+    res.json({ connect, dm, approvedDm });
   } catch (err) {
     next(err);
   }
