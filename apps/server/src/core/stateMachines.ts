@@ -96,15 +96,20 @@ const LINKEDIN_REPLY_FROM: ReadonlySet<LinkedinStatus> = new Set([
 ]);
 
 /**
- * Statuses from which the user can SKIP a contact (hit the Skip CTA in the
- * Queue UI). `queue_skipped` with `kind: 'dm'` is legal from DM_DRAFTED
- * (we drafted a DM, the user decides not to send); kind 'connect' is not
- * wired yet — the Connect tab doesn't have a Skip button in v1 (requested
- * phase-5.3c, DM-only scope). Add CONNECT_DRAFTED here if a Connect-side
- * Skip ever lands.
+ * Statuses from which a contact can be SKIPPED, per `queue_skipped` kind.
+ *
+ *   kind 'dm'      — the user hit Skip on a drafted DM (Queue UI, phase-5.3c).
+ *   kind 'connect' — the D11 connect automation found the profile can never
+ *                    take a connection request (`follow_only`,
+ *                    `connect_unavailable`, …) or the stored URL has no
+ *                    usable username. Wired in phase-8.4; the Connect tab
+ *                    still has no user-facing Skip CTA.
  */
 const LINKEDIN_DM_SKIP_FROM: ReadonlySet<LinkedinStatus> = new Set([
   'DM_DRAFTED',
+]);
+const LINKEDIN_CONNECT_SKIP_FROM: ReadonlySet<LinkedinStatus> = new Set([
+  'CONNECT_DRAFTED',
 ]);
 
 /**
@@ -129,15 +134,16 @@ export function nextLinkedinStatus(
     return 'REPLIED';
   }
 
-  // queue_skipped is cross-channel too — kind: 'dm' affects LinkedIn status.
-  // kind: 'connect' is reserved for a future Connect-tab Skip CTA; not
-  // wired in v1.
+  // queue_skipped — kind picks which statuses may skip (see the sets above).
   if (event.type === 'queue_skipped') {
-    if (event.payload.kind !== 'dm') return current;
+    const skipFrom =
+      event.payload.kind === 'dm'
+        ? LINKEDIN_DM_SKIP_FROM
+        : LINKEDIN_CONNECT_SKIP_FROM;
     if (current === 'SKIPPED') return current; // idempotent
-    if (!LINKEDIN_DM_SKIP_FROM.has(current)) {
+    if (!skipFrom.has(current)) {
       throw new Error(
-        `linkedin state machine: illegal transition ${current} + queue_skipped(dm)`,
+        `linkedin state machine: illegal transition ${current} + queue_skipped(${event.payload.kind})`,
       );
     }
     return 'SKIPPED';

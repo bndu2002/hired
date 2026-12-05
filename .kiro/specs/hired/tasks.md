@@ -596,9 +596,9 @@ Not blocking the 6-day interview target. Order these by whatever's biting hardes
 
 ### 8.4 Connect automation
 
-- [ ] Scheduler picks up `CONNECT_DRAFTED` contacts (Run-modal Send = bulk approval for bare connects per D11)
-- [ ] `connect_with_person` WITHOUT note (Flow B invariant — bare connects)
-- [ ] Map results: `connected/pending-after-send` → `linkedin_connect_sent {via}`; `already_connected` → synthesize `linkedin_connect_sent` + `linkedin_acceptance_detected` (state machine already tolerates); `connect_unavailable/follow_only` → mark skipped with reason
+- [x] Scheduler picks up `CONNECT_DRAFTED` contacts (Run-modal Send = bulk approval for bare connects per D11)
+- [x] `connect_with_person` WITHOUT note (Flow B invariant — bare connects)
+- [x] Map results: `connected/pending-after-send` → `linkedin_connect_sent {via}`; `already_connected` → synthesize `linkedin_connect_sent` + `linkedin_acceptance_detected` (state machine already tolerates); `connect_unavailable/follow_only` → mark skipped with reason
 
 **Tests:** integration — each result status lands the right events + status; re-run is idempotent.
 

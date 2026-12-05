@@ -36,6 +36,7 @@ import {
   emailFinderRegistry,
   emailVerifierRegistry,
 } from './services/providerRegistry.js';
+import { createConnectActionProvider } from './services/connectAutomation.js';
 import { reconcileMissingDmDrafts } from './services/dmDraftReconciler.js';
 import { automationScheduler } from './services/linkedinAutomation.js';
 import { getLinkedInMcp } from './services/linkedinMcp.js';
@@ -187,8 +188,10 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     // D11 automation scheduler. Starts only when the MCP server path is
     // configured; even then the kill switch (automation_enabled, seeded
     // false) gates every action, so starting the loop is always safe.
-    // Action providers register here as Phases 8.4/8.6/8.7 land.
+    // Provider registration order = priority: connect first (§ 8.4);
+    // DM (§ 8.6) and follow-up (§ 8.7) providers append here as they land.
     if (config.LINKEDIN_MCP_DIR !== undefined) {
+      automationScheduler.registerProvider(createConnectActionProvider());
       automationScheduler.start();
     } else {
       logger.info(
