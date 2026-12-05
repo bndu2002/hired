@@ -286,6 +286,55 @@ describe('connect provider — idempotent re-runs', () => {
     expect(f.mcpCalls).toEqual(['asha-verma-123']); // exactly one LinkedIn touch
   });
 
+  it('contact advanced DURING the MCP call → no duplicate event (8.9 drill regression)', async () => {
+    // Reproduces events 369/370 from the live drill: tick A sends the
+    // invite and writes connect_sent while tick B's MCP call is still in
+    // flight; B's result ('pending') must then apply against the FRESH
+    // status, not B's stale pre-call read.
+    const f = makeFixture([drafted(1, URL_A)], { status: 'pending' });
+    const provider = createConnectActionProvider({
+      ...f.deps,
+      connectWithPerson: async () => {
+        // Tick A lands its write while our call is on the wire.
+        f.contacts.get(1)!.linkedinStatus = 'CONNECT_SENT';
+        f.events.push({
+          contactId: 1,
+          event: {
+            type: 'linkedin_connect_sent',
+            payload: { via: 'linkedin_mcp', mcpStatus: 'connected' },
+          },
+        });
+        return { status: 'pending' };
+      },
+    });
+
+    const outcome = await (await provider.nextDue())?.execute();
+
+    expect(outcome?.outcome).toBe('already_done');
+    // Exactly ONE connect_sent in the log — tick A's. No duplicate.
+    expect(
+      f.events.filter((e) => e.event.type === 'linkedin_connect_sent'),
+    ).toHaveLength(1);
+    expect(f.contacts.get(1)?.linkedinStatus).toBe('CONNECT_SENT');
+  });
+
+  it('acceptance raced in during the call → no illegal-transition throw', async () => {
+    const f = makeFixture([drafted(1, URL_A)], { status: 'connected' });
+    const provider = createConnectActionProvider({
+      ...f.deps,
+      connectWithPerson: async () => {
+        f.contacts.get(1)!.linkedinStatus = 'CONNECTED'; // gmail poller won
+        return { status: 'connected' };
+      },
+    });
+
+    const outcome = await (await provider.nextDue())?.execute();
+
+    expect(outcome?.outcome).toBe('ok');
+    expect(f.events).toHaveLength(0); // nothing applicable from CONNECTED
+    expect(f.contacts.get(1)?.linkedinStatus).toBe('CONNECTED');
+  });
+
   it('MCP errors propagate to the scheduler (which classifies them)', async () => {
     const f = makeFixture([drafted(1, URL_A)], () => {
       throw new Error('session expired — please verify');

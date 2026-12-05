@@ -53,7 +53,13 @@ export const devRouter: RouterType = Router();
  */
 devRouter.post('/automation/tick', async (_req, res, next) => {
   try {
-    const result = await automationScheduler.runOnce();
+    // tryRunOnce shares the scheduler's single-flight guard — a manual tick
+    // can never race the timer loop into duplicate actions (8.9 finding).
+    const result = await automationScheduler.tryRunOnce();
+    if (result === null) {
+      res.status(409).json({ error: 'tick_in_flight' });
+      return;
+    }
     logger.info({ result }, 'dev: manual automation tick');
     res.json(result);
   } catch (err) {

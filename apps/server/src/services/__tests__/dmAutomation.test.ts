@@ -235,6 +235,27 @@ describe('dm provider — execute', () => {
     expect(f.store.get(1)?.linkedinStatus).toBe('SKIPPED');
   });
 
+  it('reply raced in DURING the send → no illegal event, no throw (8.9 regression)', async () => {
+    const f = makeFixture([approved(1)], { sent: true });
+    const provider = createDmActionProvider({
+      ...f.deps,
+      sendMessage: async (username, message) => {
+        f.store.get(1)!.linkedinStatus = 'REPLIED'; // they replied mid-send
+        return f.deps.sendMessage(username, message);
+      },
+    });
+
+    const outcome = await (await provider.nextDue())?.execute();
+
+    expect(outcome?.outcome).toBe('ok');
+    // dm_sent would be illegal from REPLIED — it must be skipped quietly,
+    // status untouched, nothing thrown.
+    expect(
+      f.events.filter((e) => e.event.type === 'linkedin_dm_sent'),
+    ).toHaveLength(0);
+    expect(f.store.get(1)?.linkedinStatus).toBe('REPLIED');
+  });
+
   it('after a successful send the contact is no longer due', async () => {
     const f = makeFixture([approved(1)], { sent: true });
     const provider = createDmActionProvider(f.deps);

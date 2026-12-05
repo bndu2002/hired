@@ -416,3 +416,43 @@ describe('pause()', () => {
     );
   });
 });
+
+describe('tryRunOnce() — single-flight (8.9 drill regression)', () => {
+  it('a second tick while one is in flight returns null and executes nothing', async () => {
+    // Live finding: the timer tick and a manual dev-endpoint tick raced,
+    // each selected the same due contact, and the log got a duplicate
+    // connect_sent (events 369/370). tryRunOnce is the shared guard.
+    const { scheduler } = makeScheduler();
+    let executions = 0;
+    let releaseAction: () => void = () => undefined;
+    const actionGate = new Promise<void>((resolve) => {
+      releaseAction = resolve;
+    });
+    scheduler.registerProvider(
+      providerOf('connect', async () =>
+        makeAction('connect', async () => {
+          executions += 1;
+          await actionGate; // hold the first tick mid-execute
+          return { outcome: 'ok', reason: 'sent' };
+        }),
+      ),
+    );
+
+    const first = scheduler.tryRunOnce();
+    // Give the first tick a beat to enter execute() and set the guard.
+    await new Promise((r) => setImmediate(r));
+    const second = await scheduler.tryRunOnce();
+
+    expect(second).toBeNull();
+    expect(executions).toBe(1);
+
+    releaseAction();
+    const firstResult = await first;
+    expect(firstResult?.kind).toBe('executed');
+
+    // Guard released — the next tick runs normally.
+    const third = await scheduler.tryRunOnce();
+    expect(third).not.toBeNull();
+    expect(executions).toBe(2);
+  });
+});
