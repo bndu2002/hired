@@ -22,6 +22,14 @@ export type LinkedinStatus =
   | 'CONNECT_SENT'
   | 'CONNECTED'
   | 'DM_DRAFTED'
+  /**
+   * The user approved the drafted DM (possibly after editing) in the
+   * Approvals view; the automation scheduler will send it. The approval is
+   * the D11 human gate: no message-bearing send without an explicit
+   * `linkedin_dm_approved { approvedText }` event. Added phase-8.6
+   * (design.md § 6 "Changed from spec — D11").
+   */
+  | 'DM_APPROVED'
   | 'DM_SENT'
   | 'REPLIED'
   | 'DECLINED'

@@ -40,6 +40,12 @@ function dmDrafted(): AppEvent {
 function dmSent(): AppEvent {
   return { type: 'linkedin_dm_sent', payload: {} };
 }
+function dmApproved(): AppEvent {
+  return {
+    type: 'linkedin_dm_approved',
+    payload: { approvedText: 'approved text' },
+  };
+}
 function queueSkipped(kind: 'connect' | 'dm'): AppEvent {
   return { type: 'queue_skipped', payload: { kind } };
 }
@@ -146,6 +152,44 @@ describe('nextLinkedinStatus — happy path transitions', () => {
     expect(() =>
       nextLinkedinStatus('PENDING', queueSkipped('connect')),
     ).toThrow(/illegal transition/);
+  });
+
+  // ── D11 approval gate (phase-8.6) ──
+
+  it('DM_DRAFTED + dm_approved → DM_APPROVED', () => {
+    expect(nextLinkedinStatus('DM_DRAFTED', dmApproved())).toBe('DM_APPROVED');
+  });
+
+  it('DM_APPROVED + dm_sent → DM_SENT (the automated send)', () => {
+    expect(nextLinkedinStatus('DM_APPROVED', dmSent())).toBe('DM_SENT');
+  });
+
+  it('DM_DRAFTED + dm_sent → DM_SENT still legal (manual fallback mode)', () => {
+    expect(nextLinkedinStatus('DM_DRAFTED', dmSent())).toBe('DM_SENT');
+  });
+
+  it('DM_APPROVED + queue_skipped(dm) → SKIPPED (un-approve before send)', () => {
+    expect(nextLinkedinStatus('DM_APPROVED', queueSkipped('dm'))).toBe(
+      'SKIPPED',
+    );
+  });
+
+  it('DM_APPROVED + reply → REPLIED (they messaged first)', () => {
+    expect(nextLinkedinStatus('DM_APPROVED', reply('linkedin'))).toBe(
+      'REPLIED',
+    );
+  });
+
+  it('dm_approved from CONNECTED throws (nothing drafted to approve)', () => {
+    expect(() => nextLinkedinStatus('CONNECTED', dmApproved())).toThrow(
+      /illegal transition/,
+    );
+  });
+
+  it('dm_approved from DM_SENT throws (too late to approve)', () => {
+    expect(() => nextLinkedinStatus('DM_SENT', dmApproved())).toThrow(
+      /illegal transition/,
+    );
   });
 
   it('CONNECTED + queue_skipped(dm) throws (no DM has been drafted yet)', () => {
