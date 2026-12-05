@@ -149,7 +149,10 @@ export function nextLinkedinStatus(
   }
 
   // queue_skipped — kind picks which statuses may skip (see the sets above).
+  // kind 'followup' dismisses only the follow-up lifecycle (§ 8.7): the
+  // contact's own status never changes, so it's a pass-through here.
   if (event.type === 'queue_skipped') {
+    if (event.payload.kind === 'followup') return current;
     const skipFrom =
       event.payload.kind === 'dm'
         ? LINKEDIN_DM_SKIP_FROM

@@ -57,6 +57,7 @@ import * as eventRepo from '../db/repositories/event.repo.js';
 import * as settingRepo from '../db/repositories/setting.repo.js';
 import { logger } from '../logger.js';
 import { autoDraftDmForContact } from './dmDraftRenderer.js';
+import { detectAndDraftFollowups } from './followups.js';
 import { automationScheduler } from './linkedinAutomation.js';
 import {
   classifyToolError,
@@ -126,6 +127,8 @@ export interface PollerDeps {
   readonly autoDraftDm: (contactId: number) => Promise<unknown>;
   readonly getMcp: () => PollerMcp | null;
   readonly tripBreaker: (reason: string) => Promise<void>;
+  /** Draft due follow-ups (§ 8.7). Pure DB work; returns the drafted count. */
+  readonly detectFollowups: (now: Date) => Promise<number>;
   readonly now?: () => Date;
   readonly random?: () => number;
 }
@@ -147,6 +150,7 @@ function defaultDeps(): PollerDeps {
     },
     getMcp: getLinkedInMcp,
     tripBreaker: (reason) => automationScheduler.tripBreaker(reason),
+    detectFollowups: detectAndDraftFollowups,
   };
 }
 
@@ -162,6 +166,7 @@ export interface PollCycleResult {
   readonly acceptances: number;
   readonly replies: number;
   readonly threadIdsResolved: number;
+  readonly followupsDrafted?: number;
   readonly reason?: string;
 }
 
@@ -464,7 +469,22 @@ export class LinkedInMcpPoller {
         }
       }
 
-      return { kind: 'completed', acceptances, replies, threadIdsResolved };
+      // Pass D: follow-up detection (§ 8.7) — pure DB work. Failures are
+      // non-fatal: log and let the next cycle retry.
+      let followupsDrafted = 0;
+      try {
+        followupsDrafted = await this.deps.detectFollowups(this.now());
+      } catch (err) {
+        logger.error({ err }, 'linkedin poll: follow-up detection failed');
+      }
+
+      return {
+        kind: 'completed',
+        acceptances,
+        replies,
+        threadIdsResolved,
+        followupsDrafted,
+      };
     } catch (err) {
       if (err instanceof BreakerTrippedSignal) {
         return { kind: 'breaker_tripped', ...none, reason: err.reason };

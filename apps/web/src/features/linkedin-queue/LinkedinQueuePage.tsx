@@ -14,7 +14,11 @@ import {
   Ban,
   Zap,
 } from 'lucide-react';
-import { useApproveDm } from '../../shared/api/approvals.js';
+import {
+  useApproveDm,
+  useApproveFollowup,
+  useDismissFollowup,
+} from '../../shared/api/approvals.js';
 import {
   useAutomationStatus,
   usePauseAutomation,
@@ -25,6 +29,7 @@ import {
   useLinkedinQueue,
   useMarkSent,
   useMarkSkipped,
+  type FollowupItem,
   type MarkSentKind,
   type QueueConnectItem,
   type QueueDmItem,
@@ -53,7 +58,7 @@ import { Button } from '../../shared/components/Button.js';
  * whenever the MCP server is configured, in both modes.
  */
 
-type Tab = 'connect' | 'dm';
+type Tab = 'connect' | 'dm' | 'followup';
 
 export function LinkedinQueuePage() {
   const [activeTab, setActiveTab] = useState<Tab>('connect');
@@ -67,6 +72,9 @@ export function LinkedinQueuePage() {
   const dmCount =
     (queueQuery.data?.dm.length ?? 0) +
     (queueQuery.data?.approvedDm.length ?? 0);
+  const followupCount =
+    (queueQuery.data?.followupDrafts.length ?? 0) +
+    (queueQuery.data?.approvedFollowups.length ?? 0);
 
   return (
     <div className="mx-auto max-w-3xl px-6 py-8">
@@ -87,6 +95,7 @@ export function LinkedinQueuePage() {
         activeTab={activeTab}
         connectCount={connectCount}
         dmCount={dmCount}
+        followupCount={followupCount}
         onChange={setActiveTab}
       />
 
@@ -101,10 +110,16 @@ export function LinkedinQueuePage() {
           items={queueQuery.data?.connect ?? []}
           automationOn={automationOn}
         />
-      ) : (
+      ) : activeTab === 'dm' ? (
         <DmList
           items={queueQuery.data?.dm ?? []}
           approvedItems={queueQuery.data?.approvedDm ?? []}
+          automationOn={automationOn}
+        />
+      ) : (
+        <FollowupList
+          drafts={queueQuery.data?.followupDrafts ?? []}
+          approved={queueQuery.data?.approvedFollowups ?? []}
           automationOn={automationOn}
         />
       )}
@@ -202,6 +217,7 @@ interface TabStripProps {
   readonly activeTab: Tab;
   readonly connectCount: number;
   readonly dmCount: number;
+  readonly followupCount: number;
   readonly onChange: (tab: Tab) => void;
 }
 
@@ -209,6 +225,7 @@ function TabStrip({
   activeTab,
   connectCount,
   dmCount,
+  followupCount,
   onChange,
 }: TabStripProps) {
   return (
@@ -228,6 +245,12 @@ function TabStrip({
         onClick={() => onChange('dm')}
         label="DM"
         count={dmCount}
+      />
+      <TabButton
+        active={activeTab === 'followup'}
+        onClick={() => onChange('followup')}
+        label="Follow-up"
+        count={followupCount}
       />
     </div>
   );
@@ -338,6 +361,52 @@ function DmList({
             {approvedItems.map((item) => (
               <li key={item.contactId}>
                 <ApprovedDmCard item={item} automationOn={automationOn} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function FollowupList({
+  drafts,
+  approved,
+  automationOn,
+}: {
+  readonly drafts: readonly FollowupItem[];
+  readonly approved: readonly FollowupItem[];
+  readonly automationOn: boolean;
+}) {
+  if (drafts.length === 0 && approved.length === 0) {
+    return (
+      <EmptyState
+        title="No follow-ups due"
+        hint="A follow-up drafts itself when a sent DM has had no reply for your configured number of business days (Configure → follow-up cadence). It waits here for your approval."
+      />
+    );
+  }
+  return (
+    <div className="space-y-6">
+      {drafts.length > 0 && (
+        <ul className="space-y-3">
+          {drafts.map((item) => (
+            <li key={item.contactId}>
+              <FollowupDraftCard item={item} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {approved.length > 0 && (
+        <section>
+          <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+            Approved — waiting to send
+          </h2>
+          <ul className="space-y-3">
+            {approved.map((item) => (
+              <li key={item.contactId}>
+                <ApprovedFollowupCard item={item} automationOn={automationOn} />
               </li>
             ))}
           </ul>
@@ -624,6 +693,192 @@ function ApprovedDmCard({
 
       {markSkipped.isError && (
         <SkipErrorRow error={markSkipped.error} name={item.name} />
+      )}
+    </div>
+  );
+}
+
+// ─── follow-up cards (§ 8.7) ─────────────────────────────────────────────────
+
+function FollowupDraftCard({ item }: { readonly item: FollowupItem }) {
+  const approve = useApproveFollowup();
+  const dismiss = useDismissFollowup();
+  const [text, setText] = useState(item.draft);
+  const [confirmingDismiss, setConfirmingDismiss] = useState(false);
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white p-4">
+      <div className="flex items-start gap-3">
+        <Linkedin
+          className="mt-0.5 h-5 w-5 shrink-0 text-slate-400"
+          aria-hidden="true"
+        />
+        <ContactHeader
+          name={item.name}
+          title={item.title}
+          companyName={item.companyName}
+          jobTitle={item.jobTitle}
+        />
+        <Badge
+          tone="info"
+          {...(item.dueAt
+            ? { title: `Became due ${new Date(item.dueAt).toLocaleString()}` }
+            : {})}
+        >
+          FOLLOW-UP DUE
+        </Badge>
+      </div>
+
+      <textarea
+        className="mt-3 w-full resize-y rounded-md border border-slate-200 bg-slate-50 p-3 font-sans text-sm leading-relaxed text-slate-700 focus:border-slate-400 focus:outline-none"
+        rows={Math.min(8, Math.max(3, text.split('\n').length + 1))}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        aria-label={`Follow-up draft for ${item.name}`}
+      />
+      <div className="mt-1 text-xs text-slate-400">
+        This exact text will be sent into the existing DM thread after you
+        approve.
+      </div>
+
+      {confirmingDismiss ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-rose-200 bg-rose-50 p-2 text-sm text-rose-800">
+          <span className="font-medium">Dismiss this follow-up?</span>
+          <span className="text-xs text-rose-700">
+            No follow-up will ever be sent to {item.name}. The contact itself
+            is unaffected.
+          </span>
+          <div className="ml-auto flex items-center gap-1.5">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={dismiss.isPending}
+              onClick={() => setConfirmingDismiss(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={dismiss.isPending}
+              leading={
+                dismiss.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                )
+              }
+              onClick={() =>
+                dismiss.mutate(
+                  { contactId: item.contactId },
+                  { onSuccess: () => setConfirmingDismiss(false) },
+                )
+              }
+            >
+              Yes, dismiss
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Button
+            variant="primary"
+            size="sm"
+            leading={
+              approve.isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              )
+            }
+            disabled={approve.isPending || text.trim().length === 0}
+            onClick={() => approve.mutate({ contactId: item.contactId, text })}
+          >
+            Approve — agent sends it
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            leading={<Ban className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={() => setConfirmingDismiss(true)}
+            title="Never follow up with this contact. The contact's own status is unaffected."
+          >
+            Dismiss
+          </Button>
+        </div>
+      )}
+
+      {approve.isError && (
+        <div className="mt-3 flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <div>Couldn't approve the follow-up. {approve.error.message}</div>
+        </div>
+      )}
+      {dismiss.isError && (
+        <div className="mt-3 flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <div>Couldn't dismiss the follow-up. {dismiss.error.message}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ApprovedFollowupCard({
+  item,
+  automationOn,
+}: {
+  readonly item: FollowupItem;
+  readonly automationOn: boolean;
+}) {
+  const dismiss = useDismissFollowup();
+
+  return (
+    <div className="rounded-lg border border-emerald-200 bg-white p-4">
+      <div className="flex items-start gap-3">
+        <Linkedin
+          className="mt-0.5 h-5 w-5 shrink-0 text-slate-400"
+          aria-hidden="true"
+        />
+        <ContactHeader
+          name={item.name}
+          title={item.title}
+          companyName={item.companyName}
+          jobTitle={item.jobTitle}
+        />
+        <Badge tone="success">
+          {automationOn ? 'APPROVED — SENDING SOON' : 'APPROVED — PAUSED'}
+        </Badge>
+      </div>
+
+      <pre className="mt-3 whitespace-pre-wrap rounded-md border border-slate-100 bg-slate-50 p-3 font-sans text-sm leading-relaxed text-slate-700">
+        {item.draft}
+      </pre>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={dismiss.isPending}
+          leading={
+            dismiss.isPending ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+            )
+          }
+          onClick={() => dismiss.mutate({ contactId: item.contactId })}
+          title="Cancel this approved follow-up before the agent sends it."
+        >
+          Cancel send
+        </Button>
+      </div>
+
+      {dismiss.isError && (
+        <div className="mt-3 flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <div>Couldn't cancel the follow-up. {dismiss.error.message}</div>
+        </div>
       )}
     </div>
   );

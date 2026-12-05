@@ -43,6 +43,7 @@ function makeFixture(options: FixtureOptions = {}) {
   const events: Array<{ contactId: number; event: AppEvent }> = [];
   const drafts: number[] = [];
   const breakerReasons: string[] = [];
+  const followupDetectRuns = { count: 0 };
 
   const mcp: PollerMcp | null =
     options.mcp === null
@@ -84,6 +85,10 @@ function makeFixture(options: FixtureOptions = {}) {
       settings.set(SETTING_KEYS.linkedinAutomationEnabled, 'false');
       breakerReasons.push(reason);
     },
+    detectFollowups: async () => {
+      followupDetectRuns.count += 1;
+      return 0;
+    },
     now: () => new Date(2026, 11, 3, 12, 0), // Thu Dec 3 2026, noon — in window
     random: () => 0,
   };
@@ -95,6 +100,7 @@ function makeFixture(options: FixtureOptions = {}) {
     events,
     drafts,
     breakerReasons,
+    followupDetectRuns,
   };
 }
 
