@@ -15,6 +15,7 @@ import {
   parseConversationForReply,
   parseInboxThreadRefs,
   parseProfileDegree,
+  parseThreadMessages,
 } from '../linkedinMcpParsers.js';
 
 // ─── getSection ──────────────────────────────────────────────────────────────
@@ -289,6 +290,88 @@ describe('parseConversationForReply', () => {
 
   it('empty thread text → fail safe', () => {
     expect(parseConversationForReply('', CONTACT, SELF).inbound).toBe(false);
+  });
+});
+
+// ─── thread message parsing (Happy-parity bubbles) ──────────────────────────
+
+describe('parseThreadMessages', () => {
+  const REAL_THREAD = [
+    'TODAY',
+    'Vandana Sharma sent the following message at 9:01 PM',
+    'View Vandana’s profile',
+    'Vandana Sharma   9:01 PM',
+    '',
+    'Hi Shubham Mishra,',
+    '',
+    "I'm a full-stack developer (3+ yrs)...",
+    '',
+    'Thanks! Vandana',
+    '',
+    'Shubham Mishra sent the following messages at 9:09 PM',
+    'View Shubham’s profile',
+    'Shubham Mishra  9:09 PM',
+    '',
+    'Sure , happy to refer you. can you send me your resume ?',
+    '',
+    'Reply to conversation with “Sure”',
+    'Sure',
+    'Reply to conversation with “Hi, Shubham”',
+    'Hi, Shubham',
+  ].join('\n');
+
+  it('parses the real drill capture into chrome-free bubbles', () => {
+    const msgs = parseThreadMessages(REAL_THREAD, 'Shubham Mishra', 'Vandana Sharma');
+
+    expect(msgs).toHaveLength(2);
+    expect(msgs[0]).toMatchObject({
+      sender: 'you',
+      senderName: 'Vandana Sharma',
+      at: 'Today · 9:01 PM',
+    });
+    expect(msgs[0]?.body).toBe(
+      "Hi Shubham Mishra,\n\nI'm a full-stack developer (3+ yrs)...\n\nThanks! Vandana",
+    );
+    expect(msgs[1]).toMatchObject({
+      sender: 'them',
+      at: 'Today · 9:09 PM',
+      body: 'Sure , happy to refer you. can you send me your resume ?',
+    });
+    // No chrome anywhere: profile links, chips, header sentences.
+    const all = msgs.map((m) => m.body).join('\n');
+    expect(all).not.toMatch(/View .*profile|Reply to conversation|sent the following/);
+  });
+
+  it('multi-day threads carry each day as context', () => {
+    const thread = [
+      'Dec 3',
+      'Vandana Sharma  10:00 AM',
+      'first message',
+      'TODAY',
+      'Aviskha Kalita  9:12 AM',
+      'second message',
+    ].join('\n');
+
+    const msgs = parseThreadMessages(thread, 'Aviskha Kalita', 'Vandana Sharma');
+
+    expect(msgs[0]?.at).toBe('Dec 3 · 10:00 AM');
+    expect(msgs[1]?.at).toBe('Today · 9:12 AM');
+  });
+
+  it('unattributable content before any header → [] (raw-text fallback)', () => {
+    expect(
+      parseThreadMessages('mystery line\nVandana Sharma\nhello', 'A B', 'Vandana Sharma'),
+    ).toEqual([]);
+  });
+
+  it('missing self name → [] (never guess attribution)', () => {
+    expect(parseThreadMessages(REAL_THREAD, 'Shubham Mishra', '')).toEqual([]);
+  });
+
+  it('a chip lookalike inside a message body survives', () => {
+    const thread = ['Vandana Sharma  1:00 PM', 'Sure', 'see you then'].join('\n');
+    const msgs = parseThreadMessages(thread, 'X Y', 'Vandana Sharma');
+    expect(msgs[0]?.body).toBe('Sure\nsee you then');
   });
 });
 

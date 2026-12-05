@@ -252,7 +252,144 @@ export function parseConversationForReply(
   return { inbound: true, snippet, reason: 'contact_last' };
 }
 
-// ─── 4. own profile → display name ───────────────────────────────────────────
+// ─── 4. conversation text → structured messages (thread bubbles) ────────────
+
+export interface ThreadMessage {
+  readonly sender: 'you' | 'them';
+  readonly senderName: string;
+  /** Display text like "Today · 9:01 PM"; null when no time was visible. */
+  readonly at: string | null;
+  readonly body: string;
+}
+
+/** Date-separator lines in the thread (en-US): give day context to times. */
+const DATE_SEPARATOR_RES: readonly RegExp[] = [
+  /^(TODAY|YESTERDAY)$/i,
+  /^(MONDAY|TUESDAY|WEDNESDAY|THURSDAY|FRIDAY|SATURDAY|SUNDAY)$/i,
+  /^[A-Z][a-z]{2} \d{1,2}(, \d{4})?$/,
+];
+
+const TIME_RE = /\d{1,2}:\d{2}\s?(?:AM|PM)?/i;
+
+function titleCase(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+}
+
+/** Extract a time from a message-block header line, if one is visible. */
+function headerTime(line: string, name: string): string | null {
+  const rest = line.slice(name.length);
+  const m = rest.match(TIME_RE);
+  return m ? m[0] : null;
+}
+
+/**
+ * Parse a cleaned conversation snapshot into chrome-free message bubbles —
+ * ONLY the actual message text, the way Happy Agent renders a thread. All
+ * the innerText chrome ("View X's profile", standalone timestamps, "Seen
+ * by", quick-reply chip pairs) is stripped; date separators become day
+ * context on each message's time.
+ *
+ * Fail-safe by contract: anything unattributable (missing names, a thread
+ * format we haven't captured) returns [] and the caller falls back to the
+ * raw snapshot text — degraded display, never a wrong attribution.
+ */
+export function parseThreadMessages(
+  conversationText: string,
+  contactName: string,
+  selfName: string,
+): ThreadMessage[] {
+  const contact = contactName.trim();
+  const self = selfName.trim();
+  if (!conversationText.trim() || !contact || !self) return [];
+
+  const lines = conversationText.split('\n').map((l) => l.trim());
+  const messages: ThreadMessage[] = [];
+
+  let current: {
+    sender: 'you' | 'them';
+    senderName: string;
+    at: string | null;
+    body: string[];
+  } | null = null;
+  let dayContext: string | null = null;
+  let skipIfEquals: string | null = null;
+
+  const flush = (): void => {
+    if (!current) return;
+    // Collapse runs of blank lines into paragraph breaks.
+    const body = current.body
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (body) {
+      messages.push({
+        sender: current.sender,
+        senderName: current.senderName,
+        at: current.at,
+        body,
+      });
+    }
+    current = null;
+  };
+
+  for (const line of lines) {
+    if (!line) {
+      if (current) current.body.push('');
+      continue;
+    }
+
+    if (DATE_SEPARATOR_RES.some((re) => re.test(line))) {
+      dayContext = titleCase(line);
+      continue;
+    }
+
+    const isSelfHeader = isNameLine(line, self);
+    const isContactHeader = isNameLine(line, contact);
+    if (isSelfHeader || isContactHeader) {
+      const name = isSelfHeader ? self : contact;
+      const sender: 'you' | 'them' = isSelfHeader ? 'you' : 'them';
+      const time = headerTime(line, name);
+      const at = time ? (dayContext ? `${dayContext} · ${time}` : time) : null;
+      // LinkedIn renders TWO header lines per block ("X sent the following
+      // messages at …" then "X  9:01 PM"). A header for the same sender
+      // with no body collected yet refines the current block instead of
+      // opening an empty one.
+      if (current && current.sender === sender && current.body.join('').trim() === '') {
+        if (at) current.at = at;
+      } else {
+        flush();
+        current = { sender, senderName: name, at, body: [] };
+      }
+      continue;
+    }
+
+    // Quick-reply chip pairs (see parseConversationForReply).
+    if (skipIfEquals !== null && line === skipIfEquals) {
+      skipIfEquals = null;
+      continue;
+    }
+    skipIfEquals = null;
+    const chip: RegExpMatchArray | null = line.match(
+      /^Reply to conversation with [“"](.+)[”"]$/,
+    );
+    if (chip) {
+      skipIfEquals = chip[1] ?? null;
+      continue;
+    }
+
+    if (NOISE_LINE_RES.some((re) => re.test(line))) continue;
+
+    // Content before any header can't be attributed — bail to the raw
+    // fallback rather than guess.
+    if (!current) return [];
+    current.body.push(line);
+  }
+  flush();
+
+  return messages;
+}
+
+// ─── 5. own profile → display name ───────────────────────────────────────────
 
 /**
  * Pull the account's display name from `get_my_profile`'s main text: the

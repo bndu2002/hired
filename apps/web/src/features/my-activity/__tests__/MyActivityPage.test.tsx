@@ -54,6 +54,20 @@ function contact(overrides: Record<string, unknown> = {}) {
       threadSnapshot:
         'Vandana Sharma\nHi Aviskha...\nAviskha Kalita\nSure, I will refer you!',
       threadId: '2-abc==',
+      messages: [
+        {
+          sender: 'you',
+          senderName: 'Vandana Sharma',
+          at: 'Today · 9:01 PM',
+          body: 'Hi Aviskha...',
+        },
+        {
+          sender: 'them',
+          senderName: 'Aviskha Kalita',
+          at: 'Today · 9:12 PM',
+          body: 'Sure, I will refer you!',
+        },
+      ],
     },
     linkedinDmDraft: 'dm text',
     timeline: {
@@ -187,9 +201,15 @@ describe('MyActivityPage — § 8.8', () => {
     expect(threadToggles).toHaveLength(2);
 
     await user.click(threadToggles[0]!);
+    // Chrome-free bubbles: sender labels + timestamps, actual text only.
+    expect(screen.getByText('You')).toBeInTheDocument();
+    expect(screen.getByText('Today · 9:01 PM')).toBeInTheDocument();
     expect(
       screen.getByText(/Hi Aviskha\.\.\./, { exact: false }),
     ).toBeInTheDocument();
+    expect(
+      screen.getAllByText('Sure, I will refer you!').length,
+    ).toBeGreaterThan(0);
     expect(
       screen.getByRole('link', { name: /view thread on linkedin/i }),
     ).toHaveAttribute(

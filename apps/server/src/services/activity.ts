@@ -35,7 +35,13 @@ import {
   listRunsWithJob,
   listTimelineEventsForContacts,
 } from '../db/repositories/activity.repo.js';
+import * as settingRepo from '../db/repositories/setting.repo.js';
+import {
+  parseThreadMessages,
+  type ThreadMessage,
+} from '../core/linkedinMcpParsers.js';
 import { logger } from '../logger.js';
+import { SETTING_KEYS } from './settingsSeeder.js';
 
 // ─── public types (mirrored by the Zod schema on the client) ───────────────
 
@@ -63,6 +69,10 @@ export interface ContactReplyView {
   readonly threadSnapshot: string | null;
   /** LinkedIn messaging thread id when known — powers "View thread". */
   readonly threadId: string | null;
+  /** Chrome-free message bubbles parsed from the snapshot (Happy-parity
+   *  thread view). Null when parsing couldn't attribute the blocks — the
+   *  client then falls back to the raw snapshot text. */
+  readonly messages: readonly ThreadMessage[] | null;
 }
 
 export interface ActivityContactView {
@@ -328,6 +338,12 @@ export async function listActivity(): Promise<ActivityResponse> {
     };
   }
 
+  // The account's own LinkedIn display name — needed to attribute thread
+  // message blocks (resolved once by the MCP poller; '' until then, which
+  // simply disables bubble parsing in favor of the raw-text fallback).
+  const selfDisplayName =
+    (await settingRepo.get(SETTING_KEYS.linkedinSelfDisplayName))?.value ?? '';
+
   // Step 2 + 3: contacts across all runs; events across all those contacts.
   // Two more round-trips. For small volumes (≪ 100 runs) this is cheaper
   // than one giant JOIN that denormalizes jobs across contact-event pairs.
@@ -368,6 +384,7 @@ export async function listActivity(): Promise<ActivityResponse> {
           typeof p.threadId === 'string' && p.threadId.length > 0
             ? p.threadId
             : (prev?.threadId ?? null),
+        messages: null, // parsed once at assembly, when names are in hand
       });
     }
     const mapped = eventToTimelineEntry(event);
@@ -467,7 +484,19 @@ export async function listActivity(): Promise<ActivityResponse> {
           lastSnippet: latest.lastSnippet,
           threadSnapshot: latest.threadSnapshot,
           threadId: latest.threadId,
+        messages: null,
         };
+        // Happy-parity bubbles: parse the snapshot into chrome-free
+        // messages now that both display names are in hand. An empty
+        // parse stays null — the client falls back to the raw text.
+        if (reply.threadSnapshot && selfDisplayName) {
+          const parsed = parseThreadMessages(
+            reply.threadSnapshot,
+            rep.name,
+            selfDisplayName,
+          );
+          if (parsed.length > 0) reply = { ...reply, messages: parsed };
+        }
       }
 
       contactViews.push({

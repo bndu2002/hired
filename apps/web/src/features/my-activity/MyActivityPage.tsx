@@ -1209,9 +1209,39 @@ function ReplyCard({ contact }: { readonly contact: ActivityContact }) {
             </span>
           </div>
 
-          <pre className="max-h-80 overflow-y-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-700">
-            {reply.threadSnapshot ?? `“${reply.lastSnippet}”`}
-          </pre>
+          {reply.messages && reply.messages.length > 0 ? (
+            <div className="max-h-96 space-y-2 overflow-y-auto">
+              {reply.messages.map((m, i) => (
+                <div
+                  key={i}
+                  className={
+                    'rounded-md p-2.5 ' +
+                    (m.sender === 'you'
+                      ? 'bg-slate-200/70'
+                      : 'border border-slate-200 bg-white')
+                  }
+                >
+                  <div className="mb-1 flex items-baseline justify-between gap-3">
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      {m.sender === 'you' ? 'You' : m.senderName}
+                    </span>
+                    {m.at && (
+                      <span className="shrink-0 text-[11px] text-slate-400">
+                        {m.at}
+                      </span>
+                    )}
+                  </div>
+                  <div className="whitespace-pre-wrap text-xs leading-relaxed text-slate-700">
+                    {m.body}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <pre className="max-h-80 overflow-y-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-700">
+              {reply.threadSnapshot ?? `“${reply.lastSnippet}”`}
+            </pre>
+          )}
 
           {reply.threadId && (
             <a

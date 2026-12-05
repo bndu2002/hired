@@ -65,6 +65,15 @@ const TimelineEntrySchema = z.object({
   tone: TimelineToneSchema,
 });
 
+/** One chrome-free thread bubble, parsed server-side from the snapshot. */
+const ThreadMessageSchema = z.object({
+  sender: z.enum(['you', 'them']),
+  senderName: z.string(),
+  at: z.string().nullable(),
+  body: z.string(),
+});
+export type ThreadMessage = z.infer<typeof ThreadMessageSchema>;
+
 /** Aggregated reply info for the Responses tab (D11 § 8.8). */
 const ContactReplySchema = z.object({
   count: z.number(),
@@ -72,6 +81,8 @@ const ContactReplySchema = z.object({
   lastSnippet: z.string(),
   threadSnapshot: z.string().nullable(),
   threadId: z.string().nullable().default(null),
+  // Null = server couldn't attribute the blocks; fall back to raw text.
+  messages: z.array(ThreadMessageSchema).nullable().default(null),
 });
 
 const ContactSchema = z.object({
