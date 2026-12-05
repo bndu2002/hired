@@ -83,7 +83,17 @@ export interface EventPayloads {
   linkedin_dm_drafted: {
     renderedBody: string;
   };
-  linkedin_dm_sent: Record<string, never>;
+  /** The D11 human gate: the user approved this exact text for sending.
+   *  The scheduler sends ONLY what an approval event carries. */
+  linkedin_dm_approved: {
+    approvedText: string;
+  };
+  linkedin_dm_sent: {
+    /** 'linkedin_mcp' when the automation sent it; absent for manual sends. */
+    via?: 'linkedin_mcp';
+    /** LinkedIn messaging thread id from the send result, when returned. */
+    threadId?: string;
+  };
 
   // Reply handling
   reply_received: {

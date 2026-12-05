@@ -24,6 +24,7 @@ import {
 } from './jobs/inboundPoll.cron.js';
 import { activityRouter } from './routes/activity.routes.js';
 import { agentRouter } from './routes/agent.routes.js';
+import { approvalsRouter } from './routes/approvals.routes.js';
 import { authPublicRouter, authProtectedRouter } from './routes/auth.routes.js';
 import { devRouter } from './routes/dev.routes.js';
 import { discoveryTestRouter } from './routes/discoveryTest.routes.js';
@@ -37,6 +38,7 @@ import {
   emailVerifierRegistry,
 } from './services/providerRegistry.js';
 import { createConnectActionProvider } from './services/connectAutomation.js';
+import { createDmActionProvider } from './services/dmAutomation.js';
 import { reconcileMissingDmDrafts } from './services/dmDraftReconciler.js';
 import { automationScheduler } from './services/linkedinAutomation.js';
 import { getLinkedInMcp } from './services/linkedinMcp.js';
@@ -144,6 +146,7 @@ export function createApp(): express.Express {
   app.use('/api/settings', settingsRouter);
   app.use('/api/linkedin-queue', linkedinQueueRouter);
   app.use('/api/linkedin-automation', linkedinAutomationRouter);
+  app.use('/api/approvals', approvalsRouter);
   app.use('/api/activity', activityRouter);
   // Protected OAuth endpoints (list/disconnect) — normal dashboard XHR.
   app.use('/api/auth', authProtectedRouter);
@@ -193,6 +196,7 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     // DM (§ 8.6) and follow-up (§ 8.7) providers append here as they land.
     if (config.LINKEDIN_MCP_DIR !== undefined) {
       automationScheduler.registerProvider(createConnectActionProvider());
+      automationScheduler.registerProvider(createDmActionProvider());
       automationScheduler.start();
       // Detection poller (§ 8.5): acceptance + reply polling through the
       // same MCP client (tool calls are serialized inside the client).

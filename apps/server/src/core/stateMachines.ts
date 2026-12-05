@@ -48,6 +48,7 @@ const LINKEDIN_TRANSITIONS: Readonly<
     | 'linkedin_connect_sent'
     | 'linkedin_acceptance_detected'
     | 'linkedin_dm_drafted'
+    | 'linkedin_dm_approved'
     | 'linkedin_dm_sent',
     { readonly from: ReadonlySet<LinkedinStatus>; readonly to: LinkedinStatus }
   >
@@ -81,16 +82,27 @@ const LINKEDIN_TRANSITIONS: Readonly<
     from: new Set(['CONNECTED']),
     to: 'DM_DRAFTED',
   },
+  linkedin_dm_approved: {
+    // The D11 human gate (phase-8.6): only a drafted DM can be approved.
+    from: new Set(['DM_DRAFTED']),
+    to: 'DM_APPROVED',
+  },
   linkedin_dm_sent: {
-    from: new Set(['CONNECTED', 'DM_DRAFTED']),
+    // DM_APPROVED → DM_SENT is the automated path (scheduler → MCP send).
+    // CONNECTED / DM_DRAFTED → DM_SENT stays legal for the manual fallback
+    // (the user sent it themselves on LinkedIn and marked it in the Queue).
+    from: new Set(['CONNECTED', 'DM_DRAFTED', 'DM_APPROVED']),
     to: 'DM_SENT',
   },
 };
 
-/** Statuses from which a received DM counts as a reply. */
+/** Statuses from which a received DM counts as a reply. DM_APPROVED is
+ *  included: they can message us first while our approved DM waits its
+ *  turn in the send queue. */
 const LINKEDIN_REPLY_FROM: ReadonlySet<LinkedinStatus> = new Set([
   'CONNECTED',
   'DM_DRAFTED',
+  'DM_APPROVED',
   'DM_SENT',
   'REPLIED',
 ]);
@@ -107,6 +119,8 @@ const LINKEDIN_REPLY_FROM: ReadonlySet<LinkedinStatus> = new Set([
  */
 const LINKEDIN_DM_SKIP_FROM: ReadonlySet<LinkedinStatus> = new Set([
   'DM_DRAFTED',
+  // Un-approve / cancel before the scheduler sends (phase-8.6, design.md § 6).
+  'DM_APPROVED',
 ]);
 const LINKEDIN_CONNECT_SKIP_FROM: ReadonlySet<LinkedinStatus> = new Set([
   'CONNECT_DRAFTED',
