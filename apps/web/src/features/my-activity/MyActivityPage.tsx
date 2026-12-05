@@ -10,12 +10,14 @@ import {
   MessageSquare,
   Pause,
   Search,
+  Star,
   User,
   Users,
   Zap,
 } from 'lucide-react';
 import {
   useActivity,
+  useMarkInterview,
   type ActivityContact,
   type ActivityJob,
   type LinkedinStatus,
@@ -55,6 +57,7 @@ import {
 
 type Tab = 'all' | 'responses' | 'interviews';
 type StatusFilter = 'all' | 'success' | 'in_progress' | 'failed';
+type SentimentFilter = 'all' | 'POSITIVE' | 'NEGATIVE';
 
 /** Key for the pinned-panel set: contactId + channel together are unique. */
 function pinKey(contactId: number, channel: 'linkedin' | 'gmail'): string {
@@ -68,6 +71,7 @@ export function MyActivityPage() {
   const [activeTab, setActiveTab] = useState<Tab>('all');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [sentimentFilter, setSentimentFilter] = useState<SentimentFilter>('all');
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [pinned, setPinned] = useState<ReadonlySet<string>>(new Set());
 
@@ -179,7 +183,13 @@ export function MyActivityPage() {
       ) : filteredJobs.length === 0 ? (
         <EmptyState tab={activeTab} hasFilters={search.length > 0 || statusFilter !== 'all'} />
       ) : activeTab === 'responses' ? (
-        <ResponsesView jobs={filteredJobs} />
+        <>
+          <SentimentFilterRow
+            value={sentimentFilter}
+            onChange={setSentimentFilter}
+          />
+          <ResponsesView jobs={filteredJobs} sentimentFilter={sentimentFilter} />
+        </>
       ) : (
         <ActivityTable
           jobs={filteredJobs}
@@ -422,13 +432,61 @@ function JobRow({ number, job, isExpanded, onToggleExpand }: JobRowProps) {
           <ExternalLink className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
         </a>
       </div>
-      <div>
+      <div className="flex items-center gap-1.5">
         <RunStatusBadge status={job.status} />
+        <InterviewToggle job={job} />
       </div>
       <div className="text-right text-xs leading-tight text-slate-500">
         <LastActivityCell at={job.lastActivity} />
       </div>
     </div>
+  );
+}
+
+/**
+ * Mark/unmark a job as having led to an interview (Phase 6.2). Targets the
+ * job's latest run (runIds[0]); the Interviews tab lists flagged jobs.
+ */
+function InterviewToggle({ job }: { readonly job: ActivityJob }) {
+  const markInterview = useMarkInterview();
+  const runId = job.runIds[0];
+  if (runId === undefined) return null;
+
+  return (
+    <button
+      type="button"
+      title={
+        job.markedAsInterview
+          ? 'Unmark interview'
+          : 'Mark as interview — this job led to an interview call'
+      }
+      aria-pressed={job.markedAsInterview}
+      aria-label={job.markedAsInterview ? 'Unmark interview' : 'Mark as interview'}
+      disabled={markInterview.isPending}
+      onClick={(e) => {
+        e.stopPropagation();
+        markInterview.mutate({
+          runId,
+          markedAsInterview: !job.markedAsInterview,
+        });
+      }}
+      className={
+        'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition-colors ' +
+        (job.markedAsInterview
+          ? 'border-emerald-300 bg-emerald-50 text-emerald-600'
+          : 'border-slate-200 bg-white text-slate-300 hover:border-slate-300 hover:text-slate-500')
+      }
+    >
+      {markInterview.isPending ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+      ) : (
+        <Star
+          className="h-3.5 w-3.5"
+          fill={job.markedAsInterview ? 'currentColor' : 'none'}
+          aria-hidden="true"
+        />
+      )}
+    </button>
   );
 }
 
@@ -701,12 +759,73 @@ const LINKEDIN_DOT_BY_STATUS: Record<LinkedinStatus, string> = {
  * reply event). Sentiment/intent come from Gemini classification (Phase 6);
  * until that ships, unclassified replies show a neutral badge.
  */
-function ResponsesView({ jobs }: { readonly jobs: readonly ActivityJob[] }) {
+function SentimentFilterRow({
+  value,
+  onChange,
+}: {
+  readonly value: SentimentFilter;
+  readonly onChange: (v: SentimentFilter) => void;
+}) {
+  const options: ReadonlyArray<{ id: SentimentFilter; label: string }> = [
+    { id: 'all', label: 'All replies' },
+    { id: 'POSITIVE', label: 'Positive' },
+    { id: 'NEGATIVE', label: 'Negative' },
+  ];
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-1.5" role="group" aria-label="Reply type">
+      <span className="mr-1 text-xs font-medium uppercase tracking-wide text-slate-500">
+        Reply type
+      </span>
+      {options.map((o) => (
+        <button
+          key={o.id}
+          type="button"
+          aria-pressed={value === o.id}
+          onClick={() => onChange(o.id)}
+          className={
+            'rounded-full border px-3 py-1 text-xs font-medium transition-colors ' +
+            (value === o.id
+              ? 'border-slate-900 bg-slate-900 text-white'
+              : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300')
+          }
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ResponsesView({
+  jobs,
+  sentimentFilter,
+}: {
+  readonly jobs: readonly ActivityJob[];
+  readonly sentimentFilter: SentimentFilter;
+}) {
+  const visible = jobs
+    .map((job) => ({
+      job,
+      replied: job.contacts.filter(
+        (c) =>
+          c.reply !== null &&
+          (sentimentFilter === 'all' || c.sentiment === sentimentFilter),
+      ),
+    }))
+    .filter((v) => v.replied.length > 0);
+
+  if (visible.length === 0) {
+    return (
+      <div className="rounded-lg border border-dashed border-slate-200 bg-white px-6 py-10 text-center text-sm text-slate-500">
+        No {sentimentFilter === 'all' ? '' : sentimentFilter.toLowerCase() + ' '}
+        replies match. Replies without a sentiment yet show under "All replies".
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
-      {jobs.map((job) => {
-        const replied = job.contacts.filter((c) => c.reply !== null);
-        if (replied.length === 0) return null;
+      {visible.map(({ job, replied }) => {
         const positive = replied.filter((c) => c.sentiment === 'POSITIVE').length;
         const negative = replied.filter((c) => c.sentiment === 'NEGATIVE').length;
         return (
@@ -790,6 +909,20 @@ function ReplyCard({ contact }: { readonly contact: ActivityContact }) {
         <blockquote className="mt-2 rounded-md border border-slate-100 bg-slate-50 p-2.5 text-sm leading-relaxed text-slate-700">
           “{reply.lastSnippet}”
         </blockquote>
+      )}
+
+      {reply.threadId && (
+        <div className="mt-2">
+          <a
+            href={`https://www.linkedin.com/messaging/thread/${encodeURIComponent(reply.threadId)}/`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 underline-offset-2 hover:text-slate-800 hover:underline"
+          >
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            View thread on LinkedIn
+          </a>
+        </div>
       )}
 
       {reply.threadSnapshot && (

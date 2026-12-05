@@ -58,6 +58,23 @@ export async function createRun(input: {
   return rowToRun(row);
 }
 
+/**
+ * Toggle the interview flag on a run (Phase 6.2). Spec deviation, noted in
+ * tasks.md: the spec wanted a `marked_as_interview` event too, but events
+ * require a contact_id and this is a run-level fact — the column is the
+ * record. User-driven only (the My Activity button).
+ */
+export async function updateMarkedAsInterview(
+  runId: number,
+  marked: boolean,
+): Promise<boolean> {
+  const result = await pool.query(
+    `UPDATE runs SET marked_as_interview = $2 WHERE id = $1`,
+    [runId, marked],
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
 export async function updateStatus(
   runId: number,
   status: RunStatus,

@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MyActivityPage } from '../MyActivityPage.js';
@@ -53,6 +53,7 @@ function contact(overrides: Record<string, unknown> = {}) {
       lastSnippet: 'Sure, I will refer you!',
       threadSnapshot:
         'Vandana Sharma\nHi Aviskha...\nAviskha Kalita\nSure, I will refer you!',
+      threadId: '2-abc==',
     },
     linkedinDmDraft: 'dm text',
     timeline: {
@@ -101,6 +102,7 @@ function renderPage() {
   vi.mocked(apiFetch).mockImplementation(async (url: string) => {
     if (url === '/api/activity') return ACTIVITY;
     if (url.includes('/linkedin-automation/status')) return STATUS_ON;
+    if (url.startsWith('/api/activity/')) return { ok: true };
     throw new Error(`unmocked url: ${url}`);
   });
   const client = new QueryClient({
@@ -145,6 +147,51 @@ describe('MyActivityPage — § 8.8', () => {
     expect(screen.getByText('WILLING TO REFER')).toBeInTheDocument();
     expect(screen.getByText(/3 messages · Last reply/)).toBeInTheDocument();
     expect(screen.getByText(/Sure, I will refer you!/)).toBeInTheDocument();
+  });
+
+  it('reply-type filter narrows the cards (Phase 6.1)', async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('tab', { name: /responses/i }));
+
+    await user.click(screen.getByRole('button', { name: /^negative$/i }));
+    expect(screen.queryByText('Aviskha Kalita')).not.toBeInTheDocument();
+    expect(screen.getByText('Rohit Mehta')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^positive$/i }));
+    expect(screen.getByText('Aviskha Kalita')).toBeInTheDocument();
+    expect(screen.queryByText('Rohit Mehta')).not.toBeInTheDocument();
+  });
+
+  it('View thread links to the LinkedIn conversation when the thread id is known', async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('tab', { name: /responses/i }));
+
+    const link = screen.getByRole('link', { name: /view thread on linkedin/i });
+    expect(link).toHaveAttribute(
+      'href',
+      'https://www.linkedin.com/messaging/thread/2-abc%3D%3D/',
+    );
+  });
+
+  it('Mark as Interview toggles via PATCH on the latest run (Phase 6.2)', async () => {
+    renderPage();
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole('button', { name: /mark as interview/i }),
+    );
+
+    await waitFor(() => {
+      expect(apiFetch).toHaveBeenCalledWith(
+        '/api/activity/1',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: { markedAsInterview: true },
+        }),
+      );
+    });
   });
 
   it('expands the stored conversation snapshot', async () => {

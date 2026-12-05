@@ -1,5 +1,8 @@
 import {
+  useMutation,
   useQuery,
+  useQueryClient,
+  type UseMutationResult,
   type UseQueryResult,
 } from '@tanstack/react-query';
 import { z } from 'zod';
@@ -68,6 +71,7 @@ const ContactReplySchema = z.object({
   lastAt: z.string(),
   lastSnippet: z.string(),
   threadSnapshot: z.string().nullable(),
+  threadId: z.string().nullable().default(null),
 });
 
 const ContactSchema = z.object({
@@ -155,6 +159,32 @@ export function useActivity(): UseQueryResult<ActivityResponse> {
     queryFn: async () => {
       const raw = await apiFetch<unknown>('/api/activity');
       return ActivityResponseSchema.parse(raw);
+    },
+  });
+}
+
+// ─── mark as interview (Phase 6.2) ──────────────────────────────────────────
+
+export interface MarkInterviewInput {
+  readonly runId: number;
+  readonly markedAsInterview: boolean;
+}
+
+/** PATCH /api/activity/:runId — toggle the run's interview flag. */
+export function useMarkInterview(): UseMutationResult<
+  unknown,
+  Error,
+  MarkInterviewInput
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input) =>
+      apiFetch<unknown>(`/api/activity/${input.runId}`, {
+        method: 'PATCH',
+        body: { markedAsInterview: input.markedAsInterview },
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: activityKeys.all });
     },
   });
 }
