@@ -127,7 +127,7 @@ describe('MyActivityPage — § 8.8', () => {
     expect(await screen.findByText('Automation on')).toBeInTheDocument();
   });
 
-  it('Responses tab groups replies by job with sentiment pills and reply cards', async () => {
+  it('Responses tab shows the job table and expands to recruiter reply cards', async () => {
     renderPage();
     const user = userEvent.setup();
 
@@ -135,53 +135,83 @@ describe('MyActivityPage — § 8.8', () => {
       await screen.findByRole('tab', { name: /responses/i }),
     );
 
-    // Job group header with counts.
-    expect(screen.getByText('Uplers')).toBeInTheDocument();
+    // Table row: job + sentiment count pills + View replies toggle.
+    expect(screen.getByText(/Uplers/)).toBeInTheDocument();
     expect(screen.getByText('1 positive')).toBeInTheDocument();
     expect(screen.getByText('1 negative')).toBeInTheDocument();
-    expect(screen.getByText('2 replies')).toBeInTheDocument();
+    const toggle = screen.getByRole('button', { name: /view replies/i });
 
-    // Reply cards: sentiment badge, intent chip, meta line, snippet.
+    await user.click(toggle);
+
+    // Expanded: "N recruiters replied" + per-reply cards with sentiment
+    // badge, REPLY INTENT chip and meta line.
+    expect(screen.getByText('2 recruiters replied')).toBeInTheDocument();
     expect(screen.getByText('POSITIVE')).toBeInTheDocument();
     expect(screen.getByText('NEGATIVE')).toBeInTheDocument();
-    expect(screen.getByText('WILLING TO REFER')).toBeInTheDocument();
+    expect(screen.getByText('willing to refer')).toBeInTheDocument();
     expect(screen.getByText(/3 messages · Last reply/)).toBeInTheDocument();
-    expect(screen.getByText(/Sure, I will refer you!/)).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /hide replies/i }),
+    ).toBeInTheDocument();
   });
 
-  it('reply-type filter narrows the cards (Phase 6.1)', async () => {
+  it('reply-type dropdown narrows the rows (Phase 6.1)', async () => {
     renderPage();
     const user = userEvent.setup();
     await user.click(await screen.findByRole('tab', { name: /responses/i }));
+    await user.click(screen.getByRole('button', { name: /view replies/i }));
+    expect(screen.getByText('Aviskha Kalita')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /^negative$/i }));
+    // The row stays expanded across filter changes (same jobKey), so the
+    // card list re-filters in place.
+    const select = screen.getByRole('combobox', { name: /reply type/i });
+    await user.selectOptions(select, 'NEGATIVE');
     expect(screen.queryByText('Aviskha Kalita')).not.toBeInTheDocument();
     expect(screen.getByText('Rohit Mehta')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /^positive$/i }));
+    await user.selectOptions(select, 'POSITIVE');
     expect(screen.getByText('Aviskha Kalita')).toBeInTheDocument();
     expect(screen.queryByText('Rohit Mehta')).not.toBeInTheDocument();
   });
 
-  it('View thread links to the LinkedIn conversation when the thread id is known', async () => {
+  it('thread box opens with the snapshot and deep-links to LinkedIn', async () => {
     renderPage();
     const user = userEvent.setup();
     await user.click(await screen.findByRole('tab', { name: /responses/i }));
+    await user.click(screen.getByRole('button', { name: /view replies/i }));
 
-    const link = screen.getByRole('link', { name: /view thread on linkedin/i });
-    expect(link).toHaveAttribute(
+    // Both replied contacts have thread content (snapshot or snippet).
+    const threadToggles = screen.getAllByRole('button', {
+      name: /view thread/i,
+    });
+    expect(threadToggles).toHaveLength(2);
+
+    await user.click(threadToggles[0]!);
+    expect(
+      screen.getByText(/Hi Aviskha\.\.\./, { exact: false }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('link', { name: /view thread on linkedin/i }),
+    ).toHaveAttribute(
       'href',
       'https://www.linkedin.com/messaging/thread/2-abc%3D%3D/',
     );
+    expect(
+      screen.getByRole('button', { name: /hide thread/i }),
+    ).toBeInTheDocument();
   });
 
-  it('Mark as Interview toggles via PATCH on the latest run (Phase 6.2)', async () => {
+  it('Interview Board: "Yes, I Did" confirms via PATCH on the latest run (Phase 6.2)', async () => {
     renderPage();
     const user = userEvent.setup();
 
-    await user.click(
-      await screen.findByRole('button', { name: /mark as interview/i }),
-    );
+    await user.click(await screen.findByRole('tab', { name: /interviews/i }));
+
+    // The job has replies and isn't marked → Pending column.
+    expect(screen.getByText('Interview Board')).toBeInTheDocument();
+    expect(screen.getByText('Did you secure an interview?')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /yes, i did/i }));
 
     await waitFor(() => {
       expect(apiFetch).toHaveBeenCalledWith(
@@ -192,26 +222,5 @@ describe('MyActivityPage — § 8.8', () => {
         }),
       );
     });
-  });
-
-  it('expands the stored conversation snapshot', async () => {
-    renderPage();
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole('tab', { name: /responses/i }));
-
-    // Only the contact WITH a snapshot gets the expander.
-    const expanders = screen.getAllByRole('button', {
-      name: /view full conversation/i,
-    });
-    expect(expanders).toHaveLength(1);
-
-    await user.click(expanders[0]!);
-    expect(
-      screen.getByText(/Hi Aviskha\.\.\./, { exact: false }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: /hide conversation/i }),
-    ).toBeInTheDocument();
   });
 });

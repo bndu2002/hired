@@ -1,16 +1,16 @@
 import { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock3,
   ExternalLink,
   Linkedin,
   Loader2,
   Mail,
-  MessageSquare,
   Pause,
   Search,
-  Star,
   User,
   Users,
   Zap,
@@ -106,9 +106,9 @@ export function MyActivityPage() {
         const hasReply = job.contacts.some((c) => c.reply !== null);
         if (!hasReply) return false;
       }
-      if (activeTab === 'interviews') {
-        if (!job.markedAsInterview) return false;
-      }
+      // 'interviews' renders the Interview Board, which needs BOTH columns
+      // (pending candidates + secured) — no pre-filter here; search/status
+      // still apply.
 
       // Status filter (independent of tab).
       if (statusFilter !== 'all') {
@@ -184,12 +184,29 @@ export function MyActivityPage() {
         <EmptyState tab={activeTab} hasFilters={search.length > 0 || statusFilter !== 'all'} />
       ) : activeTab === 'responses' ? (
         <>
-          <SentimentFilterRow
-            value={sentimentFilter}
-            onChange={setSentimentFilter}
-          />
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-base font-semibold text-slate-900">
+              Jobs You Received Replies For
+            </h2>
+            <label className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Reply type
+              <select
+                value={sentimentFilter}
+                onChange={(e) =>
+                  setSentimentFilter(e.target.value as SentimentFilter)
+                }
+                className="h-8 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium normal-case tracking-normal text-slate-800 focus:border-slate-400 focus:outline-none"
+              >
+                <option value="all">All replies</option>
+                <option value="POSITIVE">Positive only</option>
+                <option value="NEGATIVE">Negative only</option>
+              </select>
+            </label>
+          </div>
           <ResponsesView jobs={filteredJobs} sentimentFilter={sentimentFilter} />
         </>
+      ) : activeTab === 'interviews' ? (
+        <InterviewBoard jobs={filteredJobs} />
       ) : (
         <ActivityTable
           jobs={filteredJobs}
@@ -416,8 +433,16 @@ function JobRow({ number, job, isExpanded, onToggleExpand }: JobRowProps) {
         ) : (
           <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
         )}
+        <CompanyAvatar name={job.company} />
         <span className="truncate text-sm font-medium text-slate-800">
           {job.company}
+        </span>
+        <span
+          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500"
+          title={`${job.contacts.length} contact${job.contacts.length === 1 ? '' : 's'}`}
+        >
+          <Users className="h-3 w-3" aria-hidden="true" />
+          {job.contacts.length}
         </span>
       </div>
       <div className="flex min-w-0 items-center gap-1">
@@ -432,9 +457,8 @@ function JobRow({ number, job, isExpanded, onToggleExpand }: JobRowProps) {
           <ExternalLink className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
         </a>
       </div>
-      <div className="flex items-center gap-1.5">
+      <div>
         <RunStatusBadge status={job.status} />
-        <InterviewToggle job={job} />
       </div>
       <div className="text-right text-xs leading-tight text-slate-500">
         <LastActivityCell at={job.lastActivity} />
@@ -443,50 +467,164 @@ function JobRow({ number, job, isExpanded, onToggleExpand }: JobRowProps) {
   );
 }
 
+// ─── Interview Board (Phase 6.2, Happy-parity layout) ───────────────────────
+
 /**
- * Mark/unmark a job as having led to an interview (Phase 6.2). Targets the
- * job's latest run (runIds[0]); the Interviews tab lists flagged jobs.
+ * Two-column board, mirroring Happy Agent's Interviews tab:
+ *   Pending            — jobs where a real person replied but you haven't
+ *                        confirmed an interview yet ("Did you secure an
+ *                        interview?" → Yes, I Did).
+ *   Interviews Secured — confirmed ones (with an Undo for misclicks).
+ * Marking targets the job's latest run via PATCH /api/activity/:runId.
  */
-function InterviewToggle({ job }: { readonly job: ActivityJob }) {
+function InterviewBoard({ jobs }: { readonly jobs: readonly ActivityJob[] }) {
+  const pending = jobs.filter(
+    (j) => !j.markedAsInterview && j.contacts.some((c) => c.reply !== null),
+  );
+  const secured = jobs.filter((j) => j.markedAsInterview);
+
+  return (
+    <div>
+      <div className="mb-4">
+        <h2 className="text-base font-semibold text-slate-900">
+          Interview Board
+        </h2>
+        <p className="mt-0.5 text-xs text-slate-500">
+          The agent reached real people inside these companies for you. Which
+          ones turned into interviews?
+        </p>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2">
+        <BoardColumn
+          dotClass="bg-sky-500"
+          title="Pending"
+          count={pending.length}
+          empty="No candidates yet. A job lands here once someone replies to your outreach."
+        >
+          {pending.map((job) => (
+            <PendingInterviewCard key={job.jobKey} job={job} />
+          ))}
+        </BoardColumn>
+        <BoardColumn
+          dotClass="bg-emerald-500"
+          title="Interviews Secured"
+          count={secured.length}
+          empty="None yet. When you confirm an interview from the Pending column, it lands here."
+        >
+          {secured.map((job) => (
+            <SecuredInterviewCard key={job.jobKey} job={job} />
+          ))}
+        </BoardColumn>
+      </div>
+    </div>
+  );
+}
+
+function BoardColumn({
+  dotClass,
+  title,
+  count,
+  empty,
+  children,
+}: {
+  readonly dotClass: string;
+  readonly title: string;
+  readonly count: number;
+  readonly empty: string;
+  readonly children: React.ReactNode;
+}) {
+  return (
+    <section className="rounded-lg border border-slate-200 bg-white p-4">
+      <header className="mb-3 flex items-center gap-2">
+        <span className={`h-2 w-2 rounded-full ${dotClass}`} aria-hidden="true" />
+        <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+        <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-slate-100 px-1.5 text-xs font-medium text-slate-600">
+          {count}
+        </span>
+      </header>
+      {count === 0 ? (
+        <div className="rounded-md border border-dashed border-slate-200 bg-slate-50/50 px-4 py-6 text-center text-xs text-slate-500">
+          {empty}
+        </div>
+      ) : (
+        <ul className="space-y-3">{children}</ul>
+      )}
+    </section>
+  );
+}
+
+function PendingInterviewCard({ job }: { readonly job: ActivityJob }) {
   const markInterview = useMarkInterview();
   const runId = job.runIds[0];
   if (runId === undefined) return null;
 
   return (
-    <button
-      type="button"
-      title={
-        job.markedAsInterview
-          ? 'Unmark interview'
-          : 'Mark as interview — this job led to an interview call'
-      }
-      aria-pressed={job.markedAsInterview}
-      aria-label={job.markedAsInterview ? 'Unmark interview' : 'Mark as interview'}
-      disabled={markInterview.isPending}
-      onClick={(e) => {
-        e.stopPropagation();
-        markInterview.mutate({
-          runId,
-          markedAsInterview: !job.markedAsInterview,
-        });
-      }}
-      className={
-        'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition-colors ' +
-        (job.markedAsInterview
-          ? 'border-emerald-300 bg-emerald-50 text-emerald-600'
-          : 'border-slate-200 bg-white text-slate-300 hover:border-slate-300 hover:text-slate-500')
-      }
-    >
-      {markInterview.isPending ? (
-        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-      ) : (
-        <Star
-          className="h-3.5 w-3.5"
-          fill={job.markedAsInterview ? 'currentColor' : 'none'}
-          aria-hidden="true"
-        />
-      )}
-    </button>
+    <li className="rounded-lg border border-slate-200 p-3.5 shadow-sm">
+      <div className="mb-2 flex items-center gap-1.5 text-[11px] text-slate-400">
+        <Clock3 className="h-3 w-3" aria-hidden="true" />
+        Agent ran: {formatShortDate(job.lastActivity)}
+      </div>
+      <div className="flex items-center gap-2.5">
+        <CompanyAvatar name={job.company} />
+        <div className="min-w-0">
+          <div className="truncate text-sm font-semibold text-slate-900">
+            {job.company}
+          </div>
+          <div className="truncate text-xs text-slate-500">{job.jobTitle}</div>
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+        <span className="text-xs text-slate-600">
+          Did you secure an interview?
+        </span>
+        <button
+          type="button"
+          disabled={markInterview.isPending}
+          onClick={() =>
+            markInterview.mutate({ runId, markedAsInterview: true })
+          }
+          className="inline-flex items-center gap-1.5 rounded-full bg-emerald-200/80 px-4 py-1.5 text-xs font-bold text-emerald-900 transition-colors hover:bg-emerald-300 disabled:opacity-60"
+        >
+          {markInterview.isPending ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : null}
+          Yes, I Did
+        </button>
+      </div>
+    </li>
+  );
+}
+
+function SecuredInterviewCard({ job }: { readonly job: ActivityJob }) {
+  const markInterview = useMarkInterview();
+  const runId = job.runIds[0];
+  if (runId === undefined) return null;
+
+  return (
+    <li className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-3.5">
+      <div className="flex items-center gap-2.5">
+        <CompanyAvatar name={job.company} />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-semibold text-slate-900">
+            {job.company}
+          </div>
+          <div className="truncate text-xs text-slate-500">{job.jobTitle}</div>
+        </div>
+        <Badge tone="success">Interview</Badge>
+      </div>
+      <div className="mt-2 text-right">
+        <button
+          type="button"
+          disabled={markInterview.isPending}
+          onClick={() =>
+            markInterview.mutate({ runId, markedAsInterview: false })
+          }
+          className="text-[11px] text-slate-400 underline-offset-2 hover:text-slate-600 hover:underline"
+        >
+          Undo — not an interview
+        </button>
+      </div>
+    </li>
   );
 }
 
@@ -502,13 +640,14 @@ function RunByPill() {
 }
 
 function RunStatusBadge({ status }: { readonly status: RunStatus }) {
+  const dot = <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />;
   if (status === 'COMPLETED') {
-    return <Badge tone="success">COMPLETED</Badge>;
+    return <Badge tone="success" leading={dot}>COMPLETED</Badge>;
   }
   if (status === 'IN_PROGRESS') {
-    return <Badge tone="warning">IN PROGRESS</Badge>;
+    return <Badge tone="warning" leading={dot}>IN PROGRESS</Badge>;
   }
-  return <Badge tone="danger">FAILED</Badge>;
+  return <Badge tone="danger" leading={dot}>FAILED</Badge>;
 }
 
 function LastActivityCell({ at }: { readonly at: string }) {
@@ -675,29 +814,26 @@ function EmailPill({
 }) {
   // "No email" means the finder couldn't resolve one; still render the
   // pill so the user can see the dead end + popover timeline (which will
-  // be empty) rather than hiding what we tried.
-  const dotClass = verified
-    ? 'bg-emerald-500 ring-emerald-200'
-    : email
-      ? 'bg-amber-500 ring-amber-200'
-      : 'bg-slate-300 ring-slate-200';
+  // be empty) rather than hiding what we tried. Verified addresses get
+  // Happy's green check; found-but-unverified an amber clock.
   return (
     <button
       type="button"
       onClick={onClick}
       className={
-        'inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors ' +
+        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ' +
         (isActive
-          ? 'border-slate-400 bg-slate-50 text-slate-900'
-          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300')
+          ? 'border-slate-400 bg-slate-100 text-slate-900'
+          : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300')
       }
     >
       <Mail className="h-3 w-3 text-slate-400" aria-hidden="true" />
       <span className="max-w-[200px] truncate">{email ?? 'No email'}</span>
-      <span
-        className={`inline-block h-2 w-2 rounded-full ring-2 ${dotClass}`}
-        aria-hidden="true"
-      />
+      {verified ? (
+        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+      ) : email ? (
+        <Clock3 className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
+      ) : null}
     </button>
   );
 }
@@ -711,26 +847,34 @@ function LinkedinPill({
   readonly isActive: boolean;
   readonly onClick: () => void;
 }) {
-  // Status → dot color (my-activity-brief.md § LinkedIn pill shape).
+  // Done states (sent/replied) get Happy's green check; in-flight states an
+  // amber clock; the dot map still colors terminal/negative states.
+  const done =
+    status === 'DM_SENT' || status === 'REPLIED' || status === 'CONNECTED';
   const dotClass = LINKEDIN_DOT_BY_STATUS[status];
   return (
     <button
       type="button"
       onClick={onClick}
       className={
-        'inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors ' +
+        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors ' +
         (isActive
-          ? 'border-slate-400 bg-slate-50 text-slate-900'
-          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300')
+          ? 'border-sky-400 bg-sky-100 text-sky-900'
+          : 'border-sky-200 bg-sky-50 text-sky-800 hover:border-sky-300')
       }
     >
-      <Linkedin className="h-3 w-3 text-slate-400" aria-hidden="true" />
+      <Linkedin className="h-3 w-3" aria-hidden="true" />
       <span>LinkedIn</span>
-      <ExternalLink className="h-3 w-3 text-slate-400" aria-hidden="true" />
-      <span
-        className={`inline-block h-2 w-2 rounded-full ring-2 ${dotClass}`}
-        aria-hidden="true"
-      />
+      {done ? (
+        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+      ) : status === 'DECLINED' || status === 'SKIPPED' ? (
+        <span
+          className={`inline-block h-2 w-2 rounded-full ring-2 ${dotClass}`}
+          aria-hidden="true"
+        />
+      ) : (
+        <Clock3 className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
+      )}
     </button>
   );
 }
@@ -759,40 +903,29 @@ const LINKEDIN_DOT_BY_STATUS: Record<LinkedinStatus, string> = {
  * reply event). Sentiment/intent come from Gemini classification (Phase 6);
  * until that ships, unclassified replies show a neutral badge.
  */
-function SentimentFilterRow({
-  value,
-  onChange,
-}: {
-  readonly value: SentimentFilter;
-  readonly onChange: (v: SentimentFilter) => void;
-}) {
-  const options: ReadonlyArray<{ id: SentimentFilter; label: string }> = [
-    { id: 'all', label: 'All replies' },
-    { id: 'POSITIVE', label: 'Positive' },
-    { id: 'NEGATIVE', label: 'Negative' },
-  ];
+/** Deterministic initial-avatar for a company (Happy shows logo squares;
+ *  we don't store logos, so a colored initial stands in). */
+const AVATAR_PALETTE = [
+  'bg-orange-500',
+  'bg-sky-600',
+  'bg-violet-600',
+  'bg-emerald-600',
+  'bg-rose-500',
+  'bg-amber-500',
+  'bg-slate-700',
+] as const;
+
+export function CompanyAvatar({ name }: { readonly name: string }) {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) | 0;
+  const color = AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length];
   return (
-    <div className="mb-4 flex flex-wrap items-center gap-1.5" role="group" aria-label="Reply type">
-      <span className="mr-1 text-xs font-medium uppercase tracking-wide text-slate-500">
-        Reply type
-      </span>
-      {options.map((o) => (
-        <button
-          key={o.id}
-          type="button"
-          aria-pressed={value === o.id}
-          onClick={() => onChange(o.id)}
-          className={
-            'rounded-full border px-3 py-1 text-xs font-medium transition-colors ' +
-            (value === o.id
-              ? 'border-slate-900 bg-slate-900 text-white'
-              : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300')
-          }
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
+    <span
+      aria-hidden="true"
+      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-sm font-bold text-white ${color}`}
+    >
+      {name.trim().charAt(0).toUpperCase() || '?'}
+    </span>
   );
 }
 
@@ -824,126 +957,272 @@ function ResponsesView({
   }
 
   return (
-    <div className="space-y-4">
-      {visible.map(({ job, replied }) => {
-        const positive = replied.filter((c) => c.sentiment === 'POSITIVE').length;
-        const negative = replied.filter((c) => c.sentiment === 'NEGATIVE').length;
-        return (
-          <section
-            key={job.jobKey}
-            className="overflow-hidden rounded-lg border border-slate-200 bg-white"
-          >
-            <header className="flex flex-wrap items-center gap-3 border-b border-slate-100 bg-slate-50 px-4 py-3">
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-semibold text-slate-900">
-                  {job.company}
-                </div>
-                <div className="truncate text-xs text-slate-500">
-                  {job.jobTitle}
-                </div>
-              </div>
-              {positive > 0 && (
-                <Badge tone="success">{positive} positive</Badge>
-              )}
-              {negative > 0 && <Badge tone="danger">{negative} negative</Badge>}
-              <Badge tone="neutral">
-                {replied.length} {replied.length === 1 ? 'reply' : 'replies'}
-              </Badge>
-            </header>
-            <ul>
-              {replied.map((contact) => (
-                <li
-                  key={contact.contactId}
-                  className="border-b border-slate-100 last:border-b-0"
-                >
-                  <ReplyCard contact={contact} />
-                </li>
-              ))}
-            </ul>
-          </section>
-        );
-      })}
+    <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+      <div className="hidden border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500 sm:grid sm:grid-cols-[1fr_170px_110px_160px] sm:gap-3">
+        <div>Job details</div>
+        <div>Reply type</div>
+        <div>Last activity</div>
+        <div>Action</div>
+      </div>
+      <ul>
+        {visible.map(({ job, replied }) => (
+          <li key={job.jobKey} className="border-b border-slate-100 last:border-b-0">
+            <ResponseJobRow job={job} replied={replied} />
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
 
+/** One job row in the Responses table + its expandable recruiter replies. */
+function ResponseJobRow({
+  job,
+  replied,
+}: {
+  readonly job: ActivityJob;
+  readonly replied: readonly ActivityContact[];
+}) {
+  const [open, setOpen] = useState(false);
+  const positive = replied.filter((c) => c.sentiment === 'POSITIVE').length;
+  const negative = replied.filter((c) => c.sentiment === 'NEGATIVE').length;
+  const lastReplyAt = replied
+    .map((c) => c.reply?.lastAt ?? '')
+    .reduce((a, b) => (a > b ? a : b), '');
+
+  return (
+    <div
+      className={
+        positive > 0
+          ? 'border-l-4 border-l-emerald-400 bg-emerald-50/30'
+          : 'border-l-4 border-l-transparent'
+      }
+    >
+      <div className="grid grid-cols-1 items-center gap-3 px-4 py-3 sm:grid-cols-[1fr_170px_110px_160px]">
+        <div className="flex min-w-0 items-center gap-3">
+          <CompanyAvatar name={job.company} />
+          <div className="min-w-0">
+            <a
+              href={job.jobUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="block truncate text-sm font-semibold text-slate-900 underline underline-offset-2 hover:text-slate-700"
+            >
+              {job.jobTitle}
+            </a>
+            <div className="truncate text-xs text-slate-500">
+              {job.company}
+              <span className="mx-1 text-slate-300">•</span>
+              Last run {formatShortDate(job.lastActivity)}
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {positive > 0 && <Badge tone="success">{positive} positive</Badge>}
+          {negative > 0 && <Badge tone="danger">{negative} negative</Badge>}
+          {positive === 0 && negative === 0 && (
+            <Badge tone="neutral">
+              {replied.length} {replied.length === 1 ? 'reply' : 'replies'}
+            </Badge>
+          )}
+        </div>
+        <div className="text-xs text-slate-600">
+          {lastReplyAt ? formatShortDate(lastReplyAt) : '—'}
+        </div>
+        <div>
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            className={
+              'inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ' +
+              (open
+                ? 'border-slate-900 bg-slate-900 text-white'
+                : 'border-slate-300 bg-white text-slate-800 hover:border-slate-400')
+            }
+          >
+            {open ? 'Hide replies' : 'View replies'}
+            <span
+              className={
+                'inline-flex min-w-5 items-center justify-center rounded-full px-1 text-[11px] ' +
+                (open ? 'bg-white/20' : 'bg-slate-100 text-slate-600')
+              }
+            >
+              {replied.length}
+            </span>
+            {open ? (
+              <ChevronDown className="h-3 w-3" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-3 w-3" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+      </div>
+
+      {open && (
+        <div className="px-4 pb-4 sm:pl-[60px]">
+          <div className="mb-2 text-xs font-semibold text-slate-700">
+            {replied.length}{' '}
+            {replied.length === 1 ? 'recruiter replied' : 'recruiters replied'}
+          </div>
+          <ul className="space-y-3">
+            {replied.map((contact) => (
+              <li key={contact.contactId}>
+                <ReplyCard contact={contact} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function formatShortDate(iso: string): string {
+  return new Date(iso).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+/**
+ * One recruiter's reply card, Happy-style: channel avatar, name + sentiment
+ * pill, contact links, REPLY INTENT chip, "N messages · Last reply", and
+ * the expandable thread box.
+ */
 function ReplyCard({ contact }: { readonly contact: ActivityContact }) {
   const [threadOpen, setThreadOpen] = useState(false);
   const reply = contact.reply;
   if (!reply) return null;
 
-  const lastReply = new Date(reply.lastAt).toLocaleDateString(undefined, {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+  const viaLinkedin = reply.threadId !== null;
+  const hasThread = Boolean(reply.threadSnapshot || reply.lastSnippet);
 
   return (
-    <div className="px-4 py-3">
+    <div className="rounded-lg border border-slate-200 bg-white p-3.5 shadow-sm">
       <div className="flex flex-wrap items-start gap-3">
+        <span
+          aria-hidden="true"
+          className={
+            'flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-white ' +
+            (viaLinkedin ? 'bg-sky-600' : 'bg-rose-500')
+          }
+        >
+          {viaLinkedin ? (
+            <Linkedin className="h-4 w-4" />
+          ) : (
+            <Mail className="h-4 w-4" />
+          )}
+        </span>
+
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-semibold text-slate-900">
-            {contact.name}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-semibold text-slate-900">
+              {contact.name}
+            </span>
+            <SentimentBadge sentiment={contact.sentiment} />
           </div>
-          {contact.title && (
-            <div className="truncate text-xs text-slate-500">
-              {contact.title}
+
+          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+            {contact.email && (
+              <span className="inline-flex items-center gap-1">
+                <Mail className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                {contact.email}
+              </span>
+            )}
+            {contact.linkedinUrl && (
+              <a
+                href={contact.linkedinUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 underline-offset-2 hover:text-slate-900 hover:underline"
+              >
+                <Linkedin className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                LinkedIn profile
+              </a>
+            )}
+          </div>
+
+          {contact.intentLabel && (
+            <div className="mt-2 inline-flex items-center gap-2 rounded-md bg-slate-100 px-2 py-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                Reply intent
+              </span>
+              <span className="text-xs font-semibold text-slate-800">
+                {contact.intentLabel}
+              </span>
             </div>
           )}
-          <div className="mt-1 text-xs text-slate-400">
+
+          <div className="mt-1.5 text-xs text-slate-400">
             {reply.count} {reply.count === 1 ? 'message' : 'messages'} · Last
-            reply {lastReply}
+            reply {formatShortDate(reply.lastAt)}
           </div>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          <SentimentBadge sentiment={contact.sentiment} />
-          {contact.intentLabel && (
-            <Badge tone="info" title="Reply intent (Gemini classification)">
-              {contact.intentLabel.toUpperCase()}
-            </Badge>
-          )}
-        </div>
-      </div>
 
-      {reply.lastSnippet && (
-        <blockquote className="mt-2 rounded-md border border-slate-100 bg-slate-50 p-2.5 text-sm leading-relaxed text-slate-700">
-          “{reply.lastSnippet}”
-        </blockquote>
-      )}
-
-      {reply.threadId && (
-        <div className="mt-2">
-          <a
-            href={`https://www.linkedin.com/messaging/thread/${encodeURIComponent(reply.threadId)}/`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 underline-offset-2 hover:text-slate-800 hover:underline"
-          >
-            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-            View thread on LinkedIn
-          </a>
-        </div>
-      )}
-
-      {reply.threadSnapshot && (
-        <div className="mt-2">
+        {hasThread && (
           <button
             type="button"
+            aria-expanded={threadOpen}
             onClick={() => setThreadOpen((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800"
+            className={
+              'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ' +
+              (threadOpen
+                ? 'border-slate-900 bg-slate-900 text-white'
+                : 'border-slate-300 bg-white text-slate-800 hover:border-slate-400')
+            }
           >
-            <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
-            {threadOpen ? 'Hide conversation' : 'View full conversation'}
+            {threadOpen ? 'Hide thread' : 'View thread'}
             {threadOpen ? (
               <ChevronDown className="h-3 w-3" aria-hidden="true" />
             ) : (
               <ChevronRight className="h-3 w-3" aria-hidden="true" />
             )}
           </button>
-          {threadOpen && (
-            <pre className="mt-2 max-h-80 overflow-y-auto whitespace-pre-wrap rounded-md border border-slate-200 bg-white p-3 font-sans text-xs leading-relaxed text-slate-600">
-              {reply.threadSnapshot}
-            </pre>
+        )}
+      </div>
+
+      {threadOpen && hasThread && (
+        <div className="mt-3 rounded-md border border-slate-200 border-l-4 border-l-emerald-400 bg-slate-50/60 p-3">
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <span
+              className={
+                'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white ' +
+                (viaLinkedin ? 'bg-sky-600' : 'bg-rose-500')
+              }
+            >
+              {viaLinkedin ? (
+                <Linkedin className="h-2.5 w-2.5" aria-hidden="true" />
+              ) : (
+                <Mail className="h-2.5 w-2.5" aria-hidden="true" />
+              )}
+              {viaLinkedin ? 'LinkedIn' : 'Email'}
+            </span>
+            {contact.intentLabel && (
+              <span className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-600">
+                {contact.intentLabel}
+              </span>
+            )}
+            <span className="ml-auto">
+              <SentimentBadge sentiment={contact.sentiment} />
+            </span>
+          </div>
+
+          <pre className="max-h-80 overflow-y-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-700">
+            {reply.threadSnapshot ?? `“${reply.lastSnippet}”`}
+          </pre>
+
+          {reply.threadId && (
+            <a
+              href={`https://www.linkedin.com/messaging/thread/${encodeURIComponent(reply.threadId)}/`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 underline-offset-2 hover:text-slate-800 hover:underline"
+            >
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              View thread on LinkedIn
+            </a>
           )}
         </div>
       )}
@@ -989,8 +1268,8 @@ function EmptyState({
     title = 'No responses yet';
     hint = 'When someone replies to an outreach, their job shows up here.';
   } else if (tab === 'interviews') {
-    title = 'No interviews yet';
-    hint = 'Mark a job as "Interview" from its activity row to track interview-leading referrals here. (Button lands in Phase 6.)';
+    title = 'Nothing on the Interview Board yet';
+    hint = 'Once someone replies to your outreach, their job appears in the Pending column — confirm "Yes, I Did" when it turns into an interview.';
   } else {
     title = 'No activity yet';
     hint = 'Alt+H on a Happy Agent job → Run Agent → Send. Jobs appear here as soon as they land.';
