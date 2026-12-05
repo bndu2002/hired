@@ -50,6 +50,19 @@ export interface TimelineEntry {
   readonly tone: 'done' | 'replied' | 'skipped' | 'bounced';
 }
 
+/**
+ * Aggregated reply info for the Responses tab (D11 § 8.8). Built from
+ * `reply_received` events; `threadSnapshot` is the cleaned conversation
+ * text the MCP poller stored at detection time (the expandable thread
+ * view renders it verbatim).
+ */
+export interface ContactReplyView {
+  readonly count: number;
+  readonly lastAt: string;
+  readonly lastSnippet: string;
+  readonly threadSnapshot: string | null;
+}
+
 export interface ActivityContactView {
   readonly contactId: number;
   readonly name: string;
@@ -61,6 +74,11 @@ export interface ActivityContactView {
   readonly linkedinUrl: string | null;
   readonly gmailStatus: ActivityContact['gmailStatus'];
   readonly linkedinStatus: ActivityContact['linkedinStatus'];
+  /** Gemini reply classification (Phase 6); null until classified. */
+  readonly sentiment: 'POSITIVE' | 'NEGATIVE' | null;
+  readonly intentLabel: string | null;
+  /** Null until the contact has replied on some channel. */
+  readonly reply: ContactReplyView | null;
   /**
    * Rendered LinkedIn DM text, when auto-draft (or reconciler) has
    * populated it. Null until a draft exists. The message viewer uses this
@@ -142,6 +160,13 @@ function eventToTimelineEntry(
       return {
         channel: 'linkedin',
         entry: { label: 'Message sent', at, tone: 'done' },
+      };
+    case 'followup_sent':
+      // D11 § 8.8 — the brief's vocabulary reserves "Follow-up" for this.
+      // Approval/draft events stay internal (not in TIMELINE_EVENT_TYPES).
+      return {
+        channel: 'linkedin',
+        entry: { label: 'Follow-up', at, tone: 'done' },
       };
     case 'gmail_sent':
       return {
@@ -310,12 +335,37 @@ export async function listActivity(): Promise<ActivityResponse> {
   const events = await listTimelineEventsForContacts(contactIds);
 
   // Build timelineByContact. SQL already returned events in chronological
-  // order so the per-contact arrays here are chronological too.
+  // order so the per-contact arrays here are chronological too. In the
+  // same walk, aggregate reply info for the Responses tab (§ 8.8).
   const timelineByContact = new Map<
     number,
     { linkedin: TimelineEntry[]; gmail: TimelineEntry[] }
   >();
+  const replyByContact = new Map<
+    number,
+    { count: number; lastAt: string; lastSnippet: string; threadSnapshot: string | null }
+  >();
   for (const event of events) {
+    if (event.eventType === 'reply_received') {
+      const p = event.payload as {
+        snippet?: string;
+        threadSnapshot?: string;
+      };
+      const prev = replyByContact.get(event.contactId);
+      replyByContact.set(event.contactId, {
+        count: (prev?.count ?? 0) + 1,
+        // Events are chronological — the current one is always the latest.
+        lastAt: event.createdAt,
+        lastSnippet:
+          typeof p.snippet === 'string' && p.snippet.length > 0
+            ? p.snippet
+            : (prev?.lastSnippet ?? ''),
+        threadSnapshot:
+          typeof p.threadSnapshot === 'string' && p.threadSnapshot.length > 0
+            ? p.threadSnapshot
+            : (prev?.threadSnapshot ?? null),
+      });
+    }
     const mapped = eventToTimelineEntry(event);
     if (!mapped) continue;
     let bucket = timelineByContact.get(event.contactId);
@@ -399,6 +449,22 @@ export async function listActivity(): Promise<ActivityResponse> {
         jobHasReply = true;
       }
 
+      // Union reply aggregates across the dedupe bucket: counts sum; the
+      // chronologically-latest reply wins the snippet/snapshot.
+      const replyAggs = bucket
+        .map((c) => replyByContact.get(c.id))
+        .filter((r): r is ContactReplyView => r !== undefined);
+      let reply: ContactReplyView | null = null;
+      if (replyAggs.length > 0) {
+        const latest = replyAggs.reduce((a, b) => (b.lastAt > a.lastAt ? b : a));
+        reply = {
+          count: replyAggs.reduce((n, r) => n + r.count, 0),
+          lastAt: latest.lastAt,
+          lastSnippet: latest.lastSnippet,
+          threadSnapshot: latest.threadSnapshot,
+        };
+      }
+
       contactViews.push({
         contactId: rep.id,
         name: rep.name,
@@ -410,6 +476,9 @@ export async function listActivity(): Promise<ActivityResponse> {
         linkedinUrl: rep.linkedinUrl,
         gmailStatus: rep.gmailStatus,
         linkedinStatus: rep.linkedinStatus,
+        sentiment: rep.sentiment,
+        intentLabel: rep.intentLabel,
+        reply,
         linkedinDmDraft: rep.linkedinDmDraft,
         timeline,
       });

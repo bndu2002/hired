@@ -7,9 +7,12 @@ import {
   Linkedin,
   Loader2,
   Mail,
+  MessageSquare,
+  Pause,
   Search,
   User,
   Users,
+  Zap,
 } from 'lucide-react';
 import {
   useActivity,
@@ -18,6 +21,7 @@ import {
   type LinkedinStatus,
   type RunStatus,
 } from '../../shared/api/activity.js';
+import { useAutomationStatus } from '../../shared/api/linkedinAutomation.js';
 import { Badge } from '../../shared/components/Badge.js';
 import {
   MessageViewerPill,
@@ -59,6 +63,7 @@ function pinKey(contactId: number, channel: 'linkedin' | 'gmail'): string {
 
 export function MyActivityPage() {
   const activity = useActivity();
+  const automationStatus = useAutomationStatus();
 
   const [activeTab, setActiveTab] = useState<Tab>('all');
   const [search, setSearch] = useState('');
@@ -92,11 +97,9 @@ export function MyActivityPage() {
     return activity.data.jobs.filter((job) => {
       // Tab-based pre-filter.
       if (activeTab === 'responses') {
-        const hasReply = job.contacts.some(
-          (c) =>
-            c.timeline.linkedin.some((e) => e.tone === 'replied') ||
-            c.timeline.gmail.some((e) => e.tone === 'replied'),
-        );
+        // reply is aggregated server-side from the same reply_received
+        // events that drive the timeline's 'replied' tone.
+        const hasReply = job.contacts.some((c) => c.reply !== null);
         if (!hasReply) return false;
       }
       if (activeTab === 'interviews') {
@@ -128,9 +131,14 @@ export function MyActivityPage() {
     <div className="mx-auto max-w-6xl px-6 py-8">
       <header className="mb-6 flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">
-            Job Referral Activity
-          </h1>
+          <div className="flex items-center gap-3">
+            <h1 className="text-xl font-semibold text-slate-900">
+              Job Referral Activity
+            </h1>
+            {automationStatus.data?.mcpConfigured === true && (
+              <AutomationChip enabled={automationStatus.data.enabled} />
+            )}
+          </div>
           <p className="mt-1 text-sm text-slate-500">
             Every job you've run the agent on, with the contacts you've
             reached out to. Click a row to expand its contacts.
@@ -170,6 +178,8 @@ export function MyActivityPage() {
         <LoadingState />
       ) : filteredJobs.length === 0 ? (
         <EmptyState tab={activeTab} hasFilters={search.length > 0 || statusFilter !== 'all'} />
+      ) : activeTab === 'responses' ? (
+        <ResponsesView jobs={filteredJobs} />
       ) : (
         <ActivityTable
           jobs={filteredJobs}
@@ -180,6 +190,20 @@ export function MyActivityPage() {
         />
       )}
     </div>
+  );
+}
+
+/** Small "automation: on/paused" chip (D11 § 8.8). Links nowhere — the
+ *  pause/resume controls live on the Approvals page's banner. */
+function AutomationChip({ enabled }: { readonly enabled: boolean }) {
+  return enabled ? (
+    <Badge tone="success" leading={<Zap className="h-3 w-3" aria-hidden="true" />}>
+      Automation on
+    </Badge>
+  ) : (
+    <Badge tone="warning" leading={<Pause className="h-3 w-3" aria-hidden="true" />}>
+      Automation paused
+    </Badge>
   );
 }
 
@@ -659,11 +683,151 @@ const LINKEDIN_DOT_BY_STATUS: Record<LinkedinStatus, string> = {
   CONNECT_SENT: 'bg-amber-500 ring-amber-200',
   CONNECTED: 'bg-amber-500 ring-amber-200',
   DM_DRAFTED: 'bg-amber-500 ring-amber-200',
+  DM_APPROVED: 'bg-amber-500 ring-amber-200',
   DM_SENT: 'bg-emerald-500 ring-emerald-200',
   REPLIED: 'bg-emerald-500 ring-emerald-200',
   DECLINED: 'bg-rose-500 ring-rose-200',
   SKIPPED: 'bg-slate-400 ring-slate-200',
 };
+
+// ─── Responses tab (D11 § 8.8 — my-activity-brief.md "Responses tab") ───────
+
+/**
+ * Job-grouped reply cards, mirroring Happy Agent's Responses tab: each job
+ * header carries positive/negative count pills; under it, one card per
+ * replied contact with a sentiment badge, intent chip, "N messages · Last
+ * reply" meta, the latest reply snippet, and an expandable full thread
+ * (rendered from the conversation snapshot the MCP poller stored on the
+ * reply event). Sentiment/intent come from Gemini classification (Phase 6);
+ * until that ships, unclassified replies show a neutral badge.
+ */
+function ResponsesView({ jobs }: { readonly jobs: readonly ActivityJob[] }) {
+  return (
+    <div className="space-y-4">
+      {jobs.map((job) => {
+        const replied = job.contacts.filter((c) => c.reply !== null);
+        if (replied.length === 0) return null;
+        const positive = replied.filter((c) => c.sentiment === 'POSITIVE').length;
+        const negative = replied.filter((c) => c.sentiment === 'NEGATIVE').length;
+        return (
+          <section
+            key={job.jobKey}
+            className="overflow-hidden rounded-lg border border-slate-200 bg-white"
+          >
+            <header className="flex flex-wrap items-center gap-3 border-b border-slate-100 bg-slate-50 px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-semibold text-slate-900">
+                  {job.company}
+                </div>
+                <div className="truncate text-xs text-slate-500">
+                  {job.jobTitle}
+                </div>
+              </div>
+              {positive > 0 && (
+                <Badge tone="success">{positive} positive</Badge>
+              )}
+              {negative > 0 && <Badge tone="danger">{negative} negative</Badge>}
+              <Badge tone="neutral">
+                {replied.length} {replied.length === 1 ? 'reply' : 'replies'}
+              </Badge>
+            </header>
+            <ul>
+              {replied.map((contact) => (
+                <li
+                  key={contact.contactId}
+                  className="border-b border-slate-100 last:border-b-0"
+                >
+                  <ReplyCard contact={contact} />
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function ReplyCard({ contact }: { readonly contact: ActivityContact }) {
+  const [threadOpen, setThreadOpen] = useState(false);
+  const reply = contact.reply;
+  if (!reply) return null;
+
+  const lastReply = new Date(reply.lastAt).toLocaleDateString(undefined, {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  return (
+    <div className="px-4 py-3">
+      <div className="flex flex-wrap items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-semibold text-slate-900">
+            {contact.name}
+          </div>
+          {contact.title && (
+            <div className="truncate text-xs text-slate-500">
+              {contact.title}
+            </div>
+          )}
+          <div className="mt-1 text-xs text-slate-400">
+            {reply.count} {reply.count === 1 ? 'message' : 'messages'} · Last
+            reply {lastReply}
+          </div>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <SentimentBadge sentiment={contact.sentiment} />
+          {contact.intentLabel && (
+            <Badge tone="info" title="Reply intent (Gemini classification)">
+              {contact.intentLabel.toUpperCase()}
+            </Badge>
+          )}
+        </div>
+      </div>
+
+      {reply.lastSnippet && (
+        <blockquote className="mt-2 rounded-md border border-slate-100 bg-slate-50 p-2.5 text-sm leading-relaxed text-slate-700">
+          “{reply.lastSnippet}”
+        </blockquote>
+      )}
+
+      {reply.threadSnapshot && (
+        <div className="mt-2">
+          <button
+            type="button"
+            onClick={() => setThreadOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800"
+          >
+            <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+            {threadOpen ? 'Hide conversation' : 'View full conversation'}
+            {threadOpen ? (
+              <ChevronDown className="h-3 w-3" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-3 w-3" aria-hidden="true" />
+            )}
+          </button>
+          {threadOpen && (
+            <pre className="mt-2 max-h-80 overflow-y-auto whitespace-pre-wrap rounded-md border border-slate-200 bg-white p-3 font-sans text-xs leading-relaxed text-slate-600">
+              {reply.threadSnapshot}
+            </pre>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SentimentBadge({
+  sentiment,
+}: {
+  readonly sentiment: 'POSITIVE' | 'NEGATIVE' | null;
+}) {
+  if (sentiment === 'POSITIVE') return <Badge tone="success">POSITIVE</Badge>;
+  if (sentiment === 'NEGATIVE') return <Badge tone="danger">NEGATIVE</Badge>;
+  // Classification (Phase 6) hasn't run — stay honest, not optimistic.
+  return <Badge tone="neutral">UNCLASSIFIED</Badge>;
+}
 
 // ─── placeholder / empty / error states ────────────────────────────────────
 
