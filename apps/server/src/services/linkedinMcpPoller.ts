@@ -58,6 +58,7 @@ import * as settingRepo from '../db/repositories/setting.repo.js';
 import { logger } from '../logger.js';
 import { autoDraftDmForContact } from './dmDraftRenderer.js';
 import { detectAndDraftFollowups } from './followups.js';
+import { sweepExpiredOutreach } from './outreachExpiry.js';
 import { backfillUnclassified, classifyAndRecord } from './replyClassifier.js';
 import { automationScheduler } from './linkedinAutomation.js';
 import {
@@ -134,6 +135,11 @@ export interface PollerDeps {
   readonly classifyReply: (contactId: number, text: string) => Promise<unknown>;
   /** Classify replied-but-unclassified backlog (Phase 6). Returns count. */
   readonly backfillClassifications: () => Promise<number>;
+  /** Expire long-dead outreach (lifecycle hygiene). Pure DB work. */
+  readonly sweepExpired: (now: Date) => Promise<{
+    connectsExpired: number;
+    repliesExpired: number;
+  }>;
   readonly now?: () => Date;
   readonly random?: () => number;
 }
@@ -158,6 +164,7 @@ function defaultDeps(): PollerDeps {
     detectFollowups: detectAndDraftFollowups,
     classifyReply: (contactId, text) => classifyAndRecord(contactId, text),
     backfillClassifications: () => backfillUnclassified(),
+    sweepExpired: (now) => sweepExpiredOutreach(now),
   };
 }
 
@@ -175,6 +182,7 @@ export interface PollCycleResult {
   readonly threadIdsResolved: number;
   readonly followupsDrafted?: number;
   readonly classified?: number;
+  readonly expired?: number;
   readonly reason?: string;
 }
 
@@ -559,6 +567,16 @@ export class LinkedInMcpPoller {
         logger.error({ err }, 'linkedin poll: classification backfill failed');
       }
 
+      // Pass F: expiry sweep (lifecycle hygiene) — pure DB. Keeps the
+      // rotation pools to live prospects; DECLINED stays resurrectable.
+      let expired = 0;
+      try {
+        const sweep = await this.deps.sweepExpired(this.now());
+        expired = sweep.connectsExpired + sweep.repliesExpired;
+      } catch (err) {
+        logger.error({ err }, 'linkedin poll: expiry sweep failed');
+      }
+
       return {
         kind: 'completed',
         acceptances,
@@ -566,6 +584,7 @@ export class LinkedInMcpPoller {
         threadIdsResolved,
         followupsDrafted,
         classified,
+        expired,
       };
     } catch (err) {
       if (err instanceof BreakerTrippedSignal) {

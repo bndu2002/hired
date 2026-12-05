@@ -128,6 +128,16 @@ export interface EventPayloads {
     threadId?: string;
   };
 
+  // Lifecycle expiry (D11 hygiene): stop polling long-dead outreach.
+  // CONNECT_SENT → DECLINED when the invite sits unaccepted past the
+  // window; DM_SENT → DECLINED when the conversation stays silent after
+  // the follow-up flow finished. DECLINED is NOT a dead end: a late
+  // acceptance or reply resurrects the contact (state-machine tolerance).
+  outreach_expired: {
+    reason: 'connect_not_accepted' | 'no_reply';
+    afterDays: number;
+  };
+
   // User-driven
   marked_as_interview: {
     note?: string;
