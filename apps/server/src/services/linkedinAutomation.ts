@@ -316,9 +316,26 @@ export class LinkedInAutomationScheduler {
   // ── the tick ──
 
   /**
+   * Single-flight wrapper around `runOnce()`: returns null when a tick is
+   * already executing. The timer loop AND any manual trigger (the § 8.9
+   * dev endpoint) must come through here — two concurrent ticks can each
+   * select the same due action before the other's writes land, producing
+   * duplicate events (observed live in the 8.9 drill: events 369/370).
+   */
+  async tryRunOnce(): Promise<TickResult | null> {
+    if (this.ticking) return null;
+    this.ticking = true;
+    try {
+      return await this.runOnce();
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  /**
    * One scheduling decision: either execute exactly one due action or
    * explain why nothing ran. Returns the delay until the next tick.
-   * Exposed for tests; `start()` drives it on a timer in production.
+   * Exposed for tests; production goes through `tryRunOnce()`.
    */
   async runOnce(): Promise<TickResult> {
     if (!(await this.isEnabled())) {
@@ -425,11 +442,12 @@ export class LinkedInAutomationScheduler {
   }
 
   private async tick(): Promise<void> {
-    if (this.ticking) return; // single-flight guard
-    this.ticking = true;
     let delay = DELAY_IDLE_MS;
     try {
-      const result = await this.runOnce();
+      const result = await this.tryRunOnce();
+      // null = a manual trigger's tick is mid-flight; fall through to the
+      // finally block, which keeps the timer loop alive on the idle delay.
+      if (result === null) return;
       delay = result.nextDelayMs;
       if (result.kind !== 'idle' && result.kind !== 'disabled') {
         logger.debug({ result: result.kind, nextDelayMs: delay }, 'automation tick');
@@ -438,7 +456,6 @@ export class LinkedInAutomationScheduler {
       // A tick must never kill the loop; log and try again later.
       logger.error({ err }, 'linkedin automation: tick failed');
     } finally {
-      this.ticking = false;
       this.scheduleNext(delay);
     }
   }

@@ -125,7 +125,9 @@ function defaultDeps(): ConnectProviderDeps {
 /**
  * Append an event + flip the derived status cache, mirroring the queue
  * service's semantics: no-op (no duplicate event) when already at the target
- * status. Returns the resulting status.
+ * status, and a logged no-op (never a throw) when the contact advanced past
+ * the point where this event is legal — the world moving on mid-action is
+ * an expected race, not a programmer error. Returns the resulting status.
  */
 async function applyEvent(
   deps: ConnectProviderDeps,
@@ -133,6 +135,13 @@ async function applyEvent(
   current: LinkedinStatus,
   event: AppEvent,
 ): Promise<LinkedinStatus> {
+  if (!canApplyLinkedinEvent(current, event)) {
+    logger.info(
+      { contactId, current, eventType: event.type },
+      'connect automation: event no longer applicable — skipping append',
+    );
+    return current;
+  }
   const next = nextLinkedinStatus(current, event);
   if (next !== current) {
     await deps.appendEvent(contactId, event);
@@ -194,6 +203,15 @@ function makeConnectAction(
       const result = await deps.connectWithPerson(linkedinUsername);
       const classified = classifyConnectResult(result);
 
+      // The MCP call takes tens of seconds — long enough for another writer
+      // (a racing tick before the single-flight guard existed, the Gmail
+      // poller, a manual dashboard action) to have advanced this contact.
+      // Events are applied against a FRESH read, never the pre-call one,
+      // so a stale snapshot can't append duplicate rows (8.9 drill finding:
+      // events 369/370 on contact 124).
+      const fresh = await deps.getContact(contactId);
+      const currentStatus = fresh?.linkedinStatus ?? contact.linkedinStatus;
+
       switch (classified.outcome) {
         case 'ok':
         case 'already_done': {
@@ -207,7 +225,7 @@ function makeConnectAction(
           let status = await applyEvent(
             deps,
             contactId,
-            contact.linkedinStatus,
+            currentStatus,
             sentEvent,
           );
 

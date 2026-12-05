@@ -113,6 +113,15 @@ async function applyEvent(
   current: LinkedinStatus,
   event: AppEvent,
 ): Promise<LinkedinStatus> {
+  // The world moving on mid-action (reply raced in, manual mark) is an
+  // expected race — logged no-op, never a throw (8.9 drill finding).
+  if (!canApplyLinkedinEvent(current, event)) {
+    logger.info(
+      { contactId, current, eventType: event.type },
+      'dm automation: event no longer applicable — skipping append',
+    );
+    return current;
+  }
   const next = nextLinkedinStatus(current, event);
   if (next !== current) {
     await deps.appendEvent(contactId, event);
@@ -181,6 +190,12 @@ function makeDmAction(
       const result = await deps.sendMessage(linkedinUsername, text);
       const classified = classifyMessageResult(result);
 
+      // Events are applied against a FRESH read — the send takes tens of
+      // seconds and another writer may have advanced the contact meanwhile
+      // (8.9 drill finding; see connectAutomation.ts for the full story).
+      const fresh = await deps.getContact(contactId);
+      const currentStatus = fresh?.linkedinStatus ?? contact.linkedinStatus;
+
       switch (classified.outcome) {
         case 'ok': {
           const threadId =
@@ -196,7 +211,7 @@ function makeDmAction(
           const status = await applyEvent(
             deps,
             contactId,
-            contact.linkedinStatus,
+            currentStatus,
             sentEvent,
           );
           if (threadId !== undefined) {

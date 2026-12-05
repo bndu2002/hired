@@ -45,7 +45,15 @@ export const ConnectResultSchema = z
   .passthrough();
 export type ConnectResult = z.infer<typeof ConnectResultSchema>;
 
-/** Result of `send_message` / `reply_to_conversation`. */
+/**
+ * Result of `send_message` / `reply_to_conversation`. Field types verified
+ * against the server's `contracts.message_action_result` (8.9 drill finding
+ * #4: `recipient_selected` is a BOOLEAN; the original string type made Zod
+ * reject a REAL send result, misclassifying a completed send as retriable —
+ * a double-send hazard). Only the fields we actually read are validated;
+ * everything else passes through untyped so a server-side field change can
+ * never again invalidate a result we don't even use.
+ */
 export const MessageResultSchema = z
   .object({
     status: z.string().optional(),
@@ -54,8 +62,6 @@ export const MessageResultSchema = z
     thread_id: z.string().nullable().optional(),
     url: z.string().optional(),
     message: z.string().optional(),
-    participant: z.string().nullable().optional(),
-    recipient_selected: z.string().nullable().optional(),
   })
   .passthrough();
 export type MessageResult = z.infer<typeof MessageResultSchema>;

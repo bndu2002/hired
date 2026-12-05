@@ -232,6 +232,55 @@ describe('parseConversationForReply', () => {
     expect(r.snippet).toBe('yes, happy to refer you');
   });
 
+  it('REAL capture from the 8.9 drill: reply extracted clean, quick-reply chips stripped', () => {
+    // Verbatim thread text as the MCP returned it during the live drill
+    // (contact 124) — the fixture the synthetic ones were validated against.
+    const realThread = [
+      'TODAY',
+      'Vandana Sharma sent the following message at 9:01 PM',
+      'View Vandana’s profile',
+      'Vandana Sharma   9:01 PM',
+      '',
+      'Hi Shubham Mishra,',
+      '',
+      "I'm a full-stack developer (3+ yrs, Node.js/TypeScript/React/GraphQL)...",
+      '',
+      'Thanks! Vandana',
+      '',
+      'Shubham Mishra sent the following messages at 9:09 PM',
+      'View Shubham’s profile',
+      'Shubham Mishra  9:09 PM',
+      '',
+      'Sure , happy to refer you. can you send me your resume ?',
+      '',
+      'Reply to conversation with “Sure”',
+      'Sure',
+      'Reply to conversation with “Hi, Shubham”',
+      'Hi, Shubham',
+      'Reply to conversation with “Here you go”',
+      'Here you go',
+    ].join('\n');
+
+    const r = parseConversationForReply(
+      realThread,
+      'Shubham Mishra',
+      'Vandana Sharma',
+    );
+
+    expect(r.inbound).toBe(true);
+    expect(r.snippet).toBe(
+      'Sure , happy to refer you. can you send me your resume ?',
+    );
+  });
+
+  it('a chip-lookalike line NOT preceded by its aria line stays in the snippet', () => {
+    // "Sure" as actual message content must survive the chip filter.
+    const thread = `${SELF}\nour msg\n${CONTACT}\nSure`;
+    const r = parseConversationForReply(thread, CONTACT, SELF);
+    expect(r.inbound).toBe(true);
+    expect(r.snippet).toBe('Sure');
+  });
+
   it('missing self name → fail safe, never inbound', () => {
     const r = parseConversationForReply(THREAD_WITH_REPLY, CONTACT, '');
     expect(r.inbound).toBe(false);

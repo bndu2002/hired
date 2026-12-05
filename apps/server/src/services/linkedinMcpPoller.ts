@@ -177,6 +177,22 @@ class BreakerTrippedSignal extends Error {
   }
 }
 
+/**
+ * Rotate a list so iteration resumes AFTER the cursor id, wrapping around.
+ * The per-cycle page-visit caps otherwise starve newer contacts: with 9
+ * pending connects and a budget of 3, oldest-first checked the same 3 every
+ * cycle and contact 124 was never visited (observed live, § 8.9 drill).
+ */
+export function rotateFromCursor<T extends { readonly id: number }>(
+  items: readonly T[],
+  cursorId: number | null,
+): T[] {
+  if (cursorId === null || items.length === 0) return [...items];
+  const start = items.findIndex((item) => item.id > cursorId);
+  if (start <= 0) return [...items]; // cursor past the end (or at start): wrap
+  return [...items.slice(start), ...items.slice(0, start)];
+}
+
 // ─── the poller ──────────────────────────────────────────────────────────────
 
 export class LinkedInMcpPoller {
@@ -230,9 +246,22 @@ export class LinkedInMcpPoller {
   // ── pass A: acceptance detection ──
 
   private async acceptancePass(mcp: PollerMcp): Promise<number> {
-    const targets = (
-      await this.deps.listByLinkedinStatus('CONNECT_SENT')
+    const all = await this.deps.listByLinkedinStatus('CONNECT_SENT');
+    const cursorRaw = await this.deps.getSetting(
+      SETTING_KEYS.linkedinPollAcceptanceCursor,
+    );
+    const cursor = cursorRaw ? Number.parseInt(cursorRaw, 10) : null;
+    const targets = rotateFromCursor(
+      all,
+      Number.isFinite(cursor) ? cursor : null,
     ).slice(0, MAX_PROFILE_CHECKS);
+    const lastTarget = targets[targets.length - 1];
+    if (lastTarget) {
+      await this.deps.setSetting(
+        SETTING_KEYS.linkedinPollAcceptanceCursor,
+        String(lastTarget.id),
+      );
+    }
     let found = 0;
 
     for (const contact of targets) {
@@ -384,9 +413,22 @@ export class LinkedInMcpPoller {
     threadIds: ReadonlyMap<number, string>,
     selfName: string,
   ): Promise<number> {
-    const targets = dmSent
-      .filter((c) => threadIds.has(c.id))
-      .slice(0, MAX_CONVERSATION_CHECKS);
+    const withThread = dmSent.filter((c) => threadIds.has(c.id));
+    const cursorRaw = await this.deps.getSetting(
+      SETTING_KEYS.linkedinPollReplyCursor,
+    );
+    const cursor = cursorRaw ? Number.parseInt(cursorRaw, 10) : null;
+    const targets = rotateFromCursor(
+      withThread,
+      Number.isFinite(cursor) ? cursor : null,
+    ).slice(0, MAX_CONVERSATION_CHECKS);
+    const lastTarget = targets[targets.length - 1];
+    if (lastTarget) {
+      await this.deps.setSetting(
+        SETTING_KEYS.linkedinPollReplyCursor,
+        String(lastTarget.id),
+      );
+    }
     let found = 0;
 
     for (const contact of targets) {
@@ -443,7 +485,25 @@ export class LinkedInMcpPoller {
 
   // ── one cycle ──
 
-  /** Run one polling cycle. Exposed for tests; `start()` drives the timer. */
+  /**
+   * Single-flight wrapper: null when a cycle is already running. The timer
+   * loop AND the § 8.9 dev endpoint both come through here — concurrent
+   * cycles interleave their page-visit budgets and mis-report each other's
+   * findings (observed live: the cycle that detected contact 124's
+   * acceptance wasn't the one that answered the manual trigger).
+   */
+  async tryRunPollCycle(): Promise<PollCycleResult | null> {
+    if (this.ticking) return null;
+    this.ticking = true;
+    try {
+      return await this.runPollCycle();
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  /** Run one polling cycle. Exposed for tests; production goes through
+   *  `tryRunPollCycle()`. */
   async runPollCycle(): Promise<PollCycleResult> {
     const none = { acceptances: 0, replies: 0, threadIdsResolved: 0 };
 
@@ -528,11 +588,10 @@ export class LinkedInMcpPoller {
   }
 
   private async tick(): Promise<void> {
-    if (this.ticking) return;
-    this.ticking = true;
     let delay = RECHECK_MS;
     try {
-      const result = await this.runPollCycle();
+      const result = await this.tryRunPollCycle();
+      if (result === null) return; // manual cycle mid-flight; finally keeps the loop alive
       delay = result.kind === 'completed' ? this.pollDelayMs() : RECHECK_MS;
       if (result.kind === 'completed') {
         logger.info({ result }, 'linkedin poll: cycle completed');
@@ -542,7 +601,6 @@ export class LinkedInMcpPoller {
     } catch (err) {
       logger.error({ err }, 'linkedin poll: cycle failed');
     } finally {
-      this.ticking = false;
       this.scheduleNext(delay);
     }
   }

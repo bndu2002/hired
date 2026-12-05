@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import type { AppEvent, LinkedinStatus } from '@hired/types';
 import {
   LinkedInMcpPoller,
+  rotateFromCursor,
   type PollerContact,
   type PollerDeps,
   type PollerMcp,
@@ -126,6 +127,70 @@ const ACCEPTED_PROFILE = {
 const PENDING_PROFILE = {
   sections: { main_profile: 'Aviskha Kalita\n· 3rd\nPending, click to withdraw' },
 };
+
+// ─── rotation cursor (8.9 drill regression: starvation) ─────────────────────
+
+describe('rotateFromCursor', () => {
+  const items = [112, 114, 115, 116, 124].map((id) => ({ id }));
+
+  it('null cursor → original order', () => {
+    expect(rotateFromCursor(items, null).map((i) => i.id)).toEqual([
+      112, 114, 115, 116, 124,
+    ]);
+  });
+
+  it('resumes after the cursor and wraps', () => {
+    expect(rotateFromCursor(items, 115).map((i) => i.id)).toEqual([
+      116, 124, 112, 114, 115,
+    ]);
+  });
+
+  it('cursor at/past the last id wraps to the start', () => {
+    expect(rotateFromCursor(items, 124).map((i) => i.id)).toEqual([
+      112, 114, 115, 116, 124,
+    ]);
+    expect(rotateFromCursor(items, 999).map((i) => i.id)).toEqual([
+      112, 114, 115, 116, 124,
+    ]);
+  });
+
+  it('every item gets a turn across budgeted cycles (the live starvation)', () => {
+    // Budget of 3, 5 pending: cycle 1 checks 112/114/115; before the fix,
+    // every later cycle re-checked the same three and 124 was never visited.
+    let cursor: number | null = null;
+    const seen = new Set<number>();
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const batch = rotateFromCursor(items, cursor).slice(0, 3);
+      for (const item of batch) seen.add(item.id);
+      cursor = batch[batch.length - 1]?.id ?? cursor;
+    }
+    expect(seen.size).toBe(5);
+  });
+});
+
+describe('poller — acceptance rotation across cycles', () => {
+  it('a contact beyond the per-cycle budget is reached on a later cycle', async () => {
+    const f = makeFixture({
+      contacts: [112, 114, 115, 124].map((id) =>
+        contact(id, 'CONNECT_SENT', {
+          linkedinUrl: `https://www.linkedin.com/in/person-${id}`,
+          name: `Person ${id}`,
+        }),
+      ),
+      mcp: {
+        getPersonProfile: async (u) =>
+          u === 'person-124' ? ACCEPTED_PROFILE : PENDING_PROFILE,
+      },
+    });
+
+    const first = await f.poller.runPollCycle();
+    expect(first.acceptances).toBe(0); // budget spent on 112/114/115
+
+    const second = await f.poller.runPollCycle();
+    expect(second.acceptances).toBe(1); // rotation reaches 124
+    expect(f.contacts.get(124)?.linkedinStatus).toBe('CONNECTED');
+  });
+});
 
 // ─── gates ──────────────────────────────────────────────────────────────────
 

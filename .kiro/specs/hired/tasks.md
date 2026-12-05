@@ -559,6 +559,7 @@ Not blocking the 6-day interview target. Order these by whatever's biting hardes
 - [ ] **Scheduled runs** (Auto Run tab in Configure)
 - [ ] **Blocked Companies list**
 - [ ] **Dockerize** for easier re-deploy on a new machine
+- [ ] **Phase 9 (provision, owner-parked Dec 5 2026): assisted replies** — a reply box on each Responses card; the user authors (or picks a saved snippet, e.g. a resume LINK — the MCP has no file-upload tool), the agent sends via `reply_to_conversation` on the stored thread id. Same gate philosophy: human authors, agent delivers. Optional later: Gemini-suggested draft pre-fill (needs the explicit OK per templates.md). Deliberately NOT auto-reply — a canned answer to an engaged human is where automation reads as a bot. Address once real responses start flowing.
 
 ---
 
@@ -641,16 +642,20 @@ Not blocking the 6-day interview target. Order these by whatever's biting hardes
 
 ### 8.9 Live drill
 
-- [ ] Self-test against an alt account end-to-end: select → auto-connect → accept from alt → poll detects → DM drafted → approve in dashboard → auto-send → reply from alt → poll captures reply + thread
-- [ ] Circuit-breaker drill: kill the Chrome session mid-run → breaker trips → dashboard shows paused + reason → resume works
-- [ ] Verify caps/window by inspection of event timestamps
+- [x] Self-test against an alt account end-to-end: select → auto-connect → accept from alt → poll detects → DM drafted → approve in dashboard → auto-send → reply from alt → poll captures reply + thread
+- [x] Circuit-breaker drill: ~~kill the Chrome session mid-run → breaker trips~~ (as-run, Dec 5 2026: killing the browser process does NOT produce a dead session — the MCP server relaunches its Chromium automatically and the saved session carries over; the one in-flight call failed and was correctly classified retriable, then self-healed. Breaker-worthy conditions (captcha/login wall/send_failed/outcome_unknown) can't be manufactured safely against the real account; the trip path is unit-covered, and pause → banner reason → resume was exercised live during the finding-#4 incident.)
+- [x] Verify caps/window by inspection of event timestamps (window block observed live at 19:30+ before the drill override; cap counters verified against the event log, including the reconciled send)
+
+**Drill log (Dec 5 2026, alt account = contact 124).** Full lifecycle verified live: bare connect sent via MCP → acceptance detected by profile re-read (`· 1st` badge, parser validated against the real page) → DM auto-drafted → approved in the dashboard → auto-sent (verified in the thread) → reply captured with snippet + full thread snapshot → REPLIED, visible in Responses. Five real defects found and fixed during the drill, each with a regression test: (1) duplicate `linkedin_connect_sent` from a tick race — shared single-flight guard + fresh-read event application; (2) poll starvation under the per-cycle budget — persisted rotation cursors; (3) the same single-flight bypass in the poller; (4) **send-result schema typed `recipient_selected` as string (it's a boolean) — Zod rejected a REAL successful send, misclassified it retriable, near-double-send**; fixed by validating only read fields, send reconciled by hand after thread verification; (5) LinkedIn quick-reply chips leaking into reply snippets — pair-stripped, with a verbatim real-capture fixture.
+
+**Owner decision (Dec 5 2026):** send window set to `00:00-00:00` (24/7) on this instance — Vandana's explicit choice ("I'm in the loop anyway"), accepted knowing the window+jitter also serve as human-hours camouflage against bot detection. The seeded default stays `09:30-19:30` for fresh installs.
 
 ### Phase 8 acceptance criteria
 
-- [ ] Zero user actions on linkedin.com for a full job's lifecycle (except living her normal life there)
-- [ ] No message-bearing send ever executed without an approval event carrying the exact text
-- [ ] All automated events carry `via: 'linkedin_mcp'`; `SELECT * FROM events WHERE contact_id=X` reads as a clean story
-- [ ] Breaker + kill switch verified live; caps verified from event history
+- [x] Zero user actions on linkedin.com for a full job's lifecycle (except living her normal life there) — verified in the 8.9 drill: her main account never touched linkedin.com; every action from Hired web
+- [x] No message-bearing send ever executed without an approval event carrying the exact text — verified: the DM sent only after `linkedin_dm_approved`, text verbatim
+- [x] All automated events carry `via: 'linkedin_mcp'`; `SELECT * FROM events WHERE contact_id=X` reads as a clean story — verified on contact 124 (one drill-era duplicate from finding #1, kept per append-only D3; the reconciled send from finding #4 carries via + threadId)
+- [x] Breaker + kill switch verified live; caps verified from event history — kill switch + pause/resume live; breaker trip unit-covered (see the 8.9 drill log for why a live trip isn't safely reproducible); caps verified against the event log
 
 ---
 

@@ -25,11 +25,215 @@
 
 import { type Router as RouterType, Router } from 'express';
 import { z } from 'zod';
+import { makeEvent } from '../core/events.js';
+import * as contactRepo from '../db/repositories/contact.repo.js';
+import * as eventRepo from '../db/repositories/event.repo.js';
+import * as jobRepo from '../db/repositories/job.repo.js';
+import * as runRepo from '../db/repositories/run.repo.js';
 import { logger } from '../logger.js';
 import { buildGmailClient } from '../services/gmail.js';
 import { processMessage } from '../services/gmailInboundPoller.js';
+import { automationScheduler } from '../services/linkedinAutomation.js';
+import { linkedinMcpPoller } from '../services/linkedinMcpPoller.js';
 
 export const devRouter: RouterType = Router();
+
+// ─── D11 live-drill helpers (tasks.md § 8.9) ────────────────────────────────
+//
+// The automation loop is deliberately slow (3–12 min jitter between actions,
+// 30–60 min between poll cycles). A live drill can't wait for that, so these
+// endpoints run EXACTLY one scheduler tick / one poll cycle on demand — the
+// same code paths, every guardrail still enforced (a tick outside the send
+// window returns `outside_window` instead of acting; that refusal is itself
+// one of the drill's assertions). Dev-only, like everything in this router.
+
+/**
+ * POST /api/dev/automation/tick — run one scheduler decision now.
+ * Returns the TickResult: what ran (or why nothing did).
+ */
+devRouter.post('/automation/tick', async (_req, res, next) => {
+  try {
+    // tryRunOnce shares the scheduler's single-flight guard — a manual tick
+    // can never race the timer loop into duplicate actions (8.9 finding).
+    const result = await automationScheduler.tryRunOnce();
+    if (result === null) {
+      res.status(409).json({ error: 'tick_in_flight' });
+      return;
+    }
+    logger.info({ result }, 'dev: manual automation tick');
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/dev/automation/poll — run one detection poll cycle now
+ * (acceptance checks, thread-id resolution, reply reads, follow-up drafts).
+ */
+devRouter.post('/automation/poll', async (_req, res, next) => {
+  try {
+    // Shares the poller's single-flight guard (8.9 finding #3: concurrent
+    // cycles interleave budgets and mis-report each other's findings).
+    const result = await linkedinMcpPoller.tryRunPollCycle();
+    if (result === null) {
+      res.status(409).json({ error: 'poll_cycle_in_flight' });
+      return;
+    }
+    logger.info({ result }, 'dev: manual poll cycle');
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/dev/mcp/profile?username=<slug> — raw profile read through the
+ * live MCP session. Drill observability: shows exactly what text the degree
+ * parser sees, so fixture drift gets caught with evidence, not guesses.
+ */
+devRouter.get('/mcp/profile', async (req, res, next) => {
+  try {
+    const username = z.string().min(1).safeParse(req.query['username']);
+    if (!username.success) {
+      res.status(400).json({ error: 'username query param required' });
+      return;
+    }
+    const { getLinkedInMcp } = await import('../services/linkedinMcp.js');
+    const { getSection, parseProfileDegree } = await import(
+      '../core/linkedinMcpParsers.js'
+    );
+    const mcp = getLinkedInMcp();
+    if (!mcp) {
+      res.status(409).json({ error: 'mcp_not_configured' });
+      return;
+    }
+    const profile = await mcp.getPersonProfile(username.data);
+    const text = getSection(profile, 'main_profile');
+    res.json({
+      degreeParsed: text ? parseProfileDegree(text) : null,
+      mainProfileHead: text ? text.split('\n').slice(0, 40) : null,
+      sectionNames: Object.keys(
+        (profile as { sections?: Record<string, string> }).sections ?? {},
+      ),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/dev/mcp/conversation?username=<slug> — raw conversation text
+ * through the live MCP session. Drill observability: lets us verify
+ * Chrome-side truth (did a send actually land in the thread?) before any
+ * retry decision. Side effect: resolving by username click-visits matching
+ * inbox rows, which can mark the thread read.
+ */
+devRouter.get('/mcp/conversation', async (req, res, next) => {
+  try {
+    const username = z.string().min(1).safeParse(req.query['username']);
+    if (!username.success) {
+      res.status(400).json({ error: 'username query param required' });
+      return;
+    }
+    const { getLinkedInMcp } = await import('../services/linkedinMcp.js');
+    const { getSection } = await import('../core/linkedinMcpParsers.js');
+    const mcp = getLinkedInMcp();
+    if (!mcp) {
+      res.status(409).json({ error: 'mcp_not_configured' });
+      return;
+    }
+    const conv = await mcp.getConversation({ linkedinUsername: username.data });
+    const text = getSection(conv, 'conversation');
+    res.json({
+      url: (conv as { url?: string }).url ?? null,
+      conversationLines: text ? text.split('\n') : null,
+      references: (conv as { references?: unknown }).references ?? null,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const drillSeedSchema = z.object({
+  /** The alt account's profile URL — the drill's target. */
+  linkedinUrl: z.string().url(),
+  name: z.string().min(1).max(200),
+  title: z.string().max(200).optional(),
+  companyName: z.string().max(200).default('Drill Co'),
+  jobTitle: z.string().max(200).default('Live Drill Role (8.9)'),
+});
+
+/**
+ * POST /api/dev/drill/seed — create the drill fixture: a DRILL job + run +
+ * one contact already in CONNECT_DRAFTED (as if the Run modal's Send had
+ * selected them), pointed at the alt account. From there the real pipeline
+ * takes over: tick → connect sends → accept from the alt account → poll →
+ * DM drafts → approve in the dashboard → tick → DM sends → reply → poll.
+ *
+ * Idempotent-ish: the job upserts by its synthetic URL; each call creates a
+ * fresh run + contact (handy for re-drilling — the old contact keeps its
+ * event history).
+ */
+devRouter.post('/drill/seed', async (req, res, next) => {
+  try {
+    const parsed = drillSeedSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res
+        .status(400)
+        .json({ error: 'invalid_payload', details: parsed.error.flatten() });
+      return;
+    }
+    const input = parsed.data;
+
+    const { job } = await jobRepo.upsertByUrl({
+      source: 'paste_link',
+      companyName: input.companyName,
+      jobTitle: input.jobTitle,
+      jobUrl: 'https://drill.local/phase-8-9-live-drill',
+      jobDescription: 'Synthetic job for the D11 live drill (tasks.md § 8.9).',
+    });
+    const run = await runRepo.createRun({ jobId: job.id, channels: 'linkedin' });
+    const [contact] = await contactRepo.createMany(run.id, [
+      {
+        name: input.name,
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        linkedinUrl: input.linkedinUrl,
+        discoveredVia: 'drill_seed',
+      },
+    ]);
+    if (!contact) throw new Error('drill seed: contact insert returned no row');
+
+    // Same event trail the orchestrator writes at Run-modal Send: the
+    // selection IS the bulk approval for a bare connect (D11).
+    await eventRepo.append(
+      contact.id,
+      makeEvent('contact_discovered', { discoveredVia: 'drill_seed' }),
+    );
+    await eventRepo.append(
+      contact.id,
+      makeEvent('contact_selected', { gmail: false, linkedin: true }),
+    );
+    await eventRepo.append(contact.id, makeEvent('linkedin_connect_drafted', {}));
+    await contactRepo.updateSelection(contact.id, { gmail: false, linkedin: true });
+    await contactRepo.updateLinkedinStatus(contact.id, 'CONNECT_DRAFTED');
+    await runRepo.updateStatus(run.id, 'COMPLETED');
+
+    logger.info(
+      { jobId: job.id, runId: run.id, contactId: contact.id },
+      'dev: drill fixture seeded',
+    );
+    res.status(201).json({
+      jobId: job.id,
+      runId: run.id,
+      contactId: contact.id,
+      linkedinStatus: 'CONNECT_DRAFTED',
+      next: 'POST /api/dev/automation/tick (with automation enabled) to send the connect',
+    });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // ─── list recent messages ───────────────────────────────────────────────────
 

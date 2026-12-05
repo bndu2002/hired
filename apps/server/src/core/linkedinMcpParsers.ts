@@ -216,10 +216,25 @@ export function parseConversationForReply(
     `^(${escapeRegExp(contact)}|${escapeRegExp(self)})$`,
   );
   const parts: string[] = [];
+  let skipIfEquals: string | null = null;
   for (let i = lastContactIdx + 1; i < lines.length; i++) {
     const line = lines[i] ?? '';
     if (isNameLine(line, contact) || isNameLine(line, self)) break;
     if (!line) continue;
+    // Quick-reply suggestion chips render as PAIRS in the thread innerText
+    // (real capture, 8.9 drill): an aria line `Reply to conversation with
+    // “Sure”` followed by the bare chip text `Sure`. Skip both — the bare
+    // text alone is indistinguishable from message content.
+    if (skipIfEquals !== null && line === skipIfEquals) {
+      skipIfEquals = null;
+      continue;
+    }
+    skipIfEquals = null;
+    const chip = line.match(/^Reply to conversation with [“"](.+)[”"]$/);
+    if (chip) {
+      skipIfEquals = chip[1] ?? null;
+      continue;
+    }
     if (nameOnlyRe.test(line)) continue;
     if (NOISE_LINE_RES.some((re) => re.test(line))) continue;
     parts.push(line);
