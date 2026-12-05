@@ -39,6 +39,7 @@ import {
 } from './services/providerRegistry.js';
 import { createConnectActionProvider } from './services/connectAutomation.js';
 import { createDmActionProvider } from './services/dmAutomation.js';
+import { createFollowupActionProvider } from './services/followupAutomation.js';
 import { reconcileMissingDmDrafts } from './services/dmDraftReconciler.js';
 import { automationScheduler } from './services/linkedinAutomation.js';
 import { getLinkedInMcp } from './services/linkedinMcp.js';
@@ -197,6 +198,7 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     if (config.LINKEDIN_MCP_DIR !== undefined) {
       automationScheduler.registerProvider(createConnectActionProvider());
       automationScheduler.registerProvider(createDmActionProvider());
+      automationScheduler.registerProvider(createFollowupActionProvider());
       automationScheduler.start();
       // Detection poller (§ 8.5): acceptance + reply polling through the
       // same MCP client (tool calls are serialized inside the client).

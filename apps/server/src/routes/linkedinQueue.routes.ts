@@ -14,6 +14,7 @@
 import { type Router as RouterType, Router } from 'express';
 import { z } from 'zod';
 import { logger } from '../logger.js';
+import { listFollowupQueue } from '../services/followups.js';
 import * as linkedinQueue from '../services/linkedinQueue.js';
 
 export const linkedinQueueRouter: RouterType = Router();
@@ -22,12 +23,19 @@ export const linkedinQueueRouter: RouterType = Router();
 
 linkedinQueueRouter.get('/', async (_req, res, next) => {
   try {
-    const [connect, dm, approvedDm] = await Promise.all([
+    const [connect, dm, approvedDm, followups] = await Promise.all([
       linkedinQueue.listConnect(),
       linkedinQueue.listDm(),
       linkedinQueue.listApprovedDm(),
+      listFollowupQueue(),
     ]);
-    res.json({ connect, dm, approvedDm });
+    res.json({
+      connect,
+      dm,
+      approvedDm,
+      followupDrafts: followups.drafts,
+      approvedFollowups: followups.approved,
+    });
   } catch (err) {
     next(err);
   }

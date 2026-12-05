@@ -113,12 +113,30 @@ export interface EventPayloads {
     intent: string;
   };
 
+  // Follow-ups (D11 § 8.7 — tracked as events only; no status change, the
+  // contact stays DM_SENT until REPLIED)
+  followup_drafted: {
+    renderedBody: string;
+    /** When the cadence made it due (ISO). */
+    dueAt: string;
+  };
+  followup_approved: {
+    approvedText: string;
+  };
+  followup_sent: {
+    via?: 'linkedin_mcp';
+    threadId?: string;
+  };
+
   // User-driven
   marked_as_interview: {
     note?: string;
   };
   queue_skipped: {
-    kind: 'connect' | 'dm';
+    /** 'followup' dismisses a drafted/approved follow-up WITHOUT changing
+     *  the contact's status (the contact stays DM_SENT; only the follow-up
+     *  lifecycle ends). 'connect'/'dm' flip the contact to SKIPPED. */
+    kind: 'connect' | 'dm' | 'followup';
     /** Why automation skipped it (the MCP status / human-readable cause);
      *  absent when the user clicked Skip themselves. */
     reason?: string;

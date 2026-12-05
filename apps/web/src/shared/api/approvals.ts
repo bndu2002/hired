@@ -33,6 +33,44 @@ export type ApproveDmResult =
   | z.infer<typeof ApproveDmOkSchema>
   | { alreadyApproved: true };
 
+/** Approve a drafted follow-up with the exact (possibly edited) text. */
+export function useApproveFollowup(): UseMutationResult<
+  unknown,
+  Error,
+  ApproveDmInput
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input) =>
+      apiFetch<unknown>(`/api/approvals/${input.contactId}/approve-followup`, {
+        method: 'POST',
+        body: { text: input.text },
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: linkedinQueueKeys.all });
+    },
+  });
+}
+
+/** Dismiss a drafted/approved follow-up — the contact's status is untouched. */
+export function useDismissFollowup(): UseMutationResult<
+  unknown,
+  Error,
+  { contactId: number }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input) =>
+      apiFetch<unknown>(`/api/approvals/${input.contactId}/dismiss-followup`, {
+        method: 'POST',
+        body: {},
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: linkedinQueueKeys.all });
+    },
+  });
+}
+
 export function useApproveDm(): UseMutationResult<
   ApproveDmResult,
   Error,
