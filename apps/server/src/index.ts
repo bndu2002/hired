@@ -32,6 +32,7 @@ import { jobsRouter } from './routes/jobs.routes.js';
 import { linkedinAutomationRouter } from './routes/linkedinAutomation.routes.js';
 import { linkedinQueueRouter } from './routes/linkedinQueue.routes.js';
 import { settingsRouter } from './routes/settings.routes.js';
+import { telemetryRouter } from './routes/telemetry.routes.js';
 import {
   discoveryRegistry,
   emailFinderRegistry,
@@ -149,6 +150,8 @@ export function createApp(): express.Express {
   app.use('/api/linkedin-automation', linkedinAutomationRouter);
   app.use('/api/approvals', approvalsRouter);
   app.use('/api/activity', activityRouter);
+  // Phase 6.3/6.4 — daily-cap counter + provider-credits card.
+  app.use('/api', telemetryRouter);
   // Protected OAuth endpoints (list/disconnect) — normal dashboard XHR.
   app.use('/api/auth', authProtectedRouter);
   // R&D only — compare OpenAI vs Gemini discovery adapters side-by-side.

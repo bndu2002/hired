@@ -61,6 +61,8 @@ export interface ContactReplyView {
   readonly lastAt: string;
   readonly lastSnippet: string;
   readonly threadSnapshot: string | null;
+  /** LinkedIn messaging thread id when known — powers "View thread". */
+  readonly threadId: string | null;
 }
 
 export interface ActivityContactView {
@@ -341,15 +343,13 @@ export async function listActivity(): Promise<ActivityResponse> {
     number,
     { linkedin: TimelineEntry[]; gmail: TimelineEntry[] }
   >();
-  const replyByContact = new Map<
-    number,
-    { count: number; lastAt: string; lastSnippet: string; threadSnapshot: string | null }
-  >();
+  const replyByContact = new Map<number, ContactReplyView>();
   for (const event of events) {
     if (event.eventType === 'reply_received') {
       const p = event.payload as {
         snippet?: string;
         threadSnapshot?: string;
+        threadId?: string;
       };
       const prev = replyByContact.get(event.contactId);
       replyByContact.set(event.contactId, {
@@ -364,6 +364,10 @@ export async function listActivity(): Promise<ActivityResponse> {
           typeof p.threadSnapshot === 'string' && p.threadSnapshot.length > 0
             ? p.threadSnapshot
             : (prev?.threadSnapshot ?? null),
+        threadId:
+          typeof p.threadId === 'string' && p.threadId.length > 0
+            ? p.threadId
+            : (prev?.threadId ?? null),
       });
     }
     const mapped = eventToTimelineEntry(event);
@@ -462,6 +466,7 @@ export async function listActivity(): Promise<ActivityResponse> {
           lastAt: latest.lastAt,
           lastSnippet: latest.lastSnippet,
           threadSnapshot: latest.threadSnapshot,
+          threadId: latest.threadId,
         };
       }
 

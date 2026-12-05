@@ -1,6 +1,7 @@
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, Building2, MapPin, Clock, ExternalLink } from 'lucide-react';
 import type { Job } from '../../shared/api/jobs.js';
+import { useDailyCap } from '../../shared/api/telemetry.js';
 import { Button } from '../../shared/components/Button.js';
 import { Badge } from '../../shared/components/Badge.js';
 
@@ -20,6 +21,11 @@ function timeAgo(iso: string): string {
 
 export function JobCard({ job }: JobCardProps) {
   const navigate = useNavigate();
+  // D6 run cap (Phase 6.3). The server enforces it regardless; disabling
+  // here just saves a dead-end click into the review modal.
+  const cap = useDailyCap();
+  const atCap =
+    cap.data !== undefined && cap.data.used >= cap.data.max;
 
   return (
     <article className="rounded-lg border border-slate-200 bg-white p-4 transition-shadow hover:shadow-sm">
@@ -60,14 +66,23 @@ export function JobCard({ job }: JobCardProps) {
           </div>
         </div>
 
-        <Button
-          variant="primary"
-          size="sm"
-          trailing={<ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />}
-          onClick={() => navigate(`/run/${job.id}`)}
+        <span
+          title={
+            atCap
+              ? 'Daily run cap reached (D6). Resets tomorrow at midnight local time.'
+              : undefined
+          }
         >
-          Run Agent
-        </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={atCap}
+            trailing={<ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={() => navigate(`/run/${job.id}`)}
+          >
+            Run Agent
+          </Button>
+        </span>
       </div>
     </article>
   );

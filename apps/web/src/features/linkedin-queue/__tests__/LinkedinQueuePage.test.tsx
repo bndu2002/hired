@@ -11,6 +11,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { ToastProvider } from '../../../shared/components/Toast.js';
 import { LinkedinQueuePage } from '../LinkedinQueuePage.js';
 
 vi.mock('../../../shared/api/client.js', () => ({
@@ -78,7 +79,9 @@ function renderPage() {
   });
   return render(
     <QueryClientProvider client={client}>
-      <LinkedinQueuePage />
+      <ToastProvider>
+        <LinkedinQueuePage />
+      </ToastProvider>
     </QueryClientProvider>,
   );
 }

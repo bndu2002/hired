@@ -48,6 +48,7 @@ import {
   type DmDraftOutcome,
 } from './dmDraftRenderer.js';
 import { buildGmailClient } from './gmail.js';
+import { classifyAndRecord } from './replyClassifier.js';
 
 // ─── telemetry types ────────────────────────────────────────────────────────
 
@@ -433,7 +434,10 @@ async function handleLinkedInNotification(
   } else {
     event = makeEvent('reply_received', {
       channel: 'linkedin',
-      snippet: '',
+      // The notification email's body preview — imperfect (email chrome
+      // around the message) but far better than the '' this used to store.
+      // The MCP reply poller writes the clean thread version when it runs.
+      snippet: baseDebug.textBodyPreview.slice(0, 300),
     });
   }
 
@@ -527,6 +531,16 @@ async function handleLinkedInNotification(
     autoDmDraft = await autoDraftDmForContact(contact);
   }
 
+  // Phase 6: classify the reply inline. Non-fatal — a failure leaves the
+  // contact unclassified and the poller's backfill pass retries later.
+  if (parsed.kind === 'message_received') {
+    await classifyAndRecord(contact.id, baseDebug.textBodyPreview).catch(
+      (err: unknown) => {
+        logger.warn({ err, contactId: contact.id }, 'gmail poll: inline classification failed');
+      },
+    );
+  }
+
   return {
     outcome: parsed.kind === 'connect_accepted' ? 'linkedin_accept' : 'linkedin_reply',
     debug: {
@@ -554,7 +568,7 @@ async function handleGmailThreadReply(
 
   const event: AppEvent = makeEvent('reply_received', {
     channel: 'gmail',
-    snippet: '',
+    snippet: baseDebug.textBodyPreview.slice(0, 300),
   });
   if (!canApplyGmailEvent(contact.gmailStatus, event)) {
     logger.info(
@@ -601,6 +615,14 @@ async function handleGmailThreadReply(
 
   await eventRepo.append(contact.id, event);
   await contactRepo.updateGmailStatus(contact.id, nextStatus);
+
+  // Phase 6: classify inline; backfill covers failures (same as LinkedIn).
+  await classifyAndRecord(contact.id, baseDebug.textBodyPreview).catch(
+    (err: unknown) => {
+      logger.warn({ err, contactId: contact.id }, 'gmail poll: inline classification failed');
+    },
+  );
+
   return {
     outcome: 'gmail_reply',
     debug: {

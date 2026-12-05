@@ -36,6 +36,7 @@ import {
 } from '../../shared/api/linkedinQueue.js';
 import { Badge } from '../../shared/components/Badge.js';
 import { Button } from '../../shared/components/Button.js';
+import { useToast } from '../../shared/components/Toast.js';
 
 /**
  * LinkedIn Queue / Approvals — the control surface for LinkedIn outreach.
@@ -142,6 +143,7 @@ function capLine(status: AutomationStatus): string {
 function AutomationBanner({ status }: { readonly status: AutomationStatus }) {
   const pause = usePauseAutomation();
   const resume = useResumeAutomation();
+  const { toast } = useToast();
 
   if (status.enabled) {
     return (
@@ -167,7 +169,16 @@ function AutomationBanner({ status }: { readonly status: AutomationStatus }) {
               <Pause className="h-3.5 w-3.5" aria-hidden="true" />
             )
           }
-          onClick={() => pause.mutate({ reason: 'paused by user' })}
+          onClick={() =>
+            pause.mutate(
+              { reason: 'paused by user' },
+              {
+                onSuccess: () =>
+                  toast('info', 'Automation paused. Nothing will send until you resume.'),
+                onError: (err) => toast('error', `Pause failed: ${err.message}`),
+              },
+            )
+          }
         >
           Pause
         </Button>
@@ -198,7 +209,12 @@ function AutomationBanner({ status }: { readonly status: AutomationStatus }) {
             <Play className="h-3.5 w-3.5" aria-hidden="true" />
           )
         }
-        onClick={() => resume.mutate()}
+        onClick={() =>
+          resume.mutate(undefined, {
+            onSuccess: () => toast('success', 'Automation resumed.'),
+            onError: (err) => toast('error', `Resume failed: ${err.message}`),
+          })
+        }
       >
         Resume
       </Button>
@@ -458,6 +474,7 @@ function ConnectCard({
   readonly automationOn: boolean;
 }) {
   const markSent = useMarkSent();
+  const { toast } = useToast();
 
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-4">
@@ -505,7 +522,13 @@ function ConnectCard({
             }
             disabled={markSent.isPending}
             onClick={() =>
-              markSent.mutate({ contactId: item.contactId, kind: 'connect' })
+              markSent.mutate(
+                { contactId: item.contactId, kind: 'connect' },
+                {
+                  onSuccess: () =>
+                    toast('success', `Connect to ${item.name} marked sent.`),
+                },
+              )
             }
           >
             Mark connect sent
@@ -525,6 +548,7 @@ function ConnectCard({
 function ApprovalDmCard({ item }: { readonly item: QueueDmItem }) {
   const approve = useApproveDm();
   const markSkipped = useMarkSkipped();
+  const { toast } = useToast();
   const [text, setText] = useState(item.draft);
   const [confirmingSkip, setConfirmingSkip] = useState(false);
 
@@ -584,7 +608,14 @@ function ApprovalDmCard({ item }: { readonly item: QueueDmItem }) {
             }
             disabled={approve.isPending || text.trim().length === 0}
             onClick={() =>
-              approve.mutate({ contactId: item.contactId, text })
+              approve.mutate(
+                { contactId: item.contactId, text },
+                {
+                  onSuccess: () =>
+                    toast('success', `DM to ${item.name} approved — the agent will send it.`),
+                  onError: (err) => toast('error', `Approve failed: ${err.message}`),
+                },
+              )
             }
           >
             Approve — agent sends it
@@ -703,6 +734,7 @@ function ApprovedDmCard({
 function FollowupDraftCard({ item }: { readonly item: FollowupItem }) {
   const approve = useApproveFollowup();
   const dismiss = useDismissFollowup();
+  const { toast } = useToast();
   const [text, setText] = useState(item.draft);
   const [confirmingDismiss, setConfirmingDismiss] = useState(false);
 
@@ -792,7 +824,16 @@ function FollowupDraftCard({ item }: { readonly item: FollowupItem }) {
               )
             }
             disabled={approve.isPending || text.trim().length === 0}
-            onClick={() => approve.mutate({ contactId: item.contactId, text })}
+            onClick={() =>
+              approve.mutate(
+                { contactId: item.contactId, text },
+                {
+                  onSuccess: () =>
+                    toast('success', `Follow-up to ${item.name} approved — the agent will send it.`),
+                  onError: (err) => toast('error', `Approve failed: ${err.message}`),
+                },
+              )
+            }
           >
             Approve — agent sends it
           </Button>
@@ -889,6 +930,7 @@ function ApprovedFollowupCard({
 function DmCard({ item }: { readonly item: QueueDmItem }) {
   const markSent = useMarkSent();
   const markSkipped = useMarkSkipped();
+  const { toast } = useToast();
   const [copied, setCopied] = useState(false);
   // Two-click Skip: first click arms a confirmation row, second click fires
   // the mutation. Avoids a misclick turning into a quiet state transition
@@ -989,7 +1031,12 @@ function DmCard({ item }: { readonly item: QueueDmItem }) {
             }
             disabled={markSent.isPending}
             onClick={() =>
-              markSent.mutate({ contactId: item.contactId, kind: 'dm' })
+              markSent.mutate(
+                { contactId: item.contactId, kind: 'dm' },
+                {
+                  onSuccess: () => toast('success', `DM to ${item.name} marked sent.`),
+                },
+              )
             }
           >
             Mark DM sent

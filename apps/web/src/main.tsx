@@ -5,6 +5,7 @@ import { RouterProvider } from 'react-router-dom';
 
 import { router } from './app/router.js';
 import { queryClient } from './app/queryClient.js';
+import { ToastProvider } from './shared/components/Toast.js';
 import './index.css';
 
 const rootEl = document.getElementById('root');
@@ -15,7 +16,9 @@ if (!rootEl) {
 createRoot(rootEl).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>
     </QueryClientProvider>
   </StrictMode>,
 );
