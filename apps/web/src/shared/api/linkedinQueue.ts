@@ -40,6 +40,9 @@ const DmItemSchema = ConnectItemSchema.extend({
 const QueueResponseSchema = z.object({
   connect: z.array(ConnectItemSchema),
   dm: z.array(DmItemSchema),
+  // Approved DMs waiting for the automation scheduler (D11, § 8.6).
+  // `.default([])` keeps an older server payload parseable.
+  approvedDm: z.array(DmItemSchema).default([]),
 });
 
 export type QueueConnectItem = z.infer<typeof ConnectItemSchema>;
@@ -59,6 +62,7 @@ const LinkedinStatusSchema = z.enum([
   'CONNECT_SENT',
   'CONNECTED',
   'DM_DRAFTED',
+  'DM_APPROVED',
   'DM_SENT',
   'REPLIED',
   'DECLINED',
