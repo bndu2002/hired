@@ -1,0 +1,553 @@
+/**
+ * LinkedIn detection poller (D11, tasks.md § 8.5).
+ *
+ * A slow background loop (30–60 min jitter, only inside the send window,
+ * only while automation is enabled) that reads LinkedIn state through the
+ * MCP client and funnels findings into the same event log + state machine
+ * the Gmail notification poller uses. Three passes per cycle:
+ *
+ *   A. Acceptance — contacts in CONNECT_SENT: re-read the profile and parse
+ *      the connection degree. "1st" → `linkedin_acceptance_detected
+ *      { via: 'linkedin_mcp' }` → CONNECTED → DM auto-draft (same inline
+ *      draft + reconciler safety net as the Gmail path).
+ *   B. Thread ids — contacts in DM_SENT without a stored thread id: one
+ *      `get_inbox` call, match click-derived conversation references to
+ *      contact names, persist `linkedin_thread_id`.
+ *   C. Replies — contacts in DM_SENT with a thread id: `get_conversation`
+ *      by thread id (direct navigation, no inbox enumeration), parse for an
+ *      inbound message after our last send → `reply_received { channel:
+ *      'linkedin', via: 'mcp_inbox', snippet, threadId, threadSnapshot }`
+ *      → REPLIED. The snapshot feeds the Responses tab (§ 8.8).
+ *
+ * Reply attribution needs BOTH display names. The user's is resolved once
+ * from the live session (`get_my_profile`) into the
+ * `linkedin.self_display_name` setting — never guessed; while unresolved,
+ * the reply pass is skipped loudly rather than risking misattribution.
+ *
+ * Dedupe with the Gmail path: both signals drive the same state machine,
+ * which tolerates either arriving first — a second acceptance/reply for the
+ * same contact is an idempotent no-op (no duplicate event appended), same
+ * rule the Gmail poller ships (phase-5.3c).
+ *
+ * Guardrails: checkpoint-classed failures trip the shared circuit breaker
+ * (pausing sends AND polling — one bad session stops everything). Per-cycle
+ * page-visit caps keep a big backlog from turning a poll into a crawl.
+ */
+
+import type { LinkedinStatus } from '@hired/types';
+import {
+  isWithinWindow,
+  parseSendWindow,
+} from '../core/automationWindows.js';
+import { makeEvent } from '../core/events.js';
+import {
+  extractDisplayNameFromProfile,
+  getSection,
+  parseConversationForReply,
+  parseInboxThreadRefs,
+  parseProfileDegree,
+} from '../core/linkedinMcpParsers.js';
+import { extractLinkedInSlug } from '../core/linkedinNotificationParser.js';
+import {
+  canApplyLinkedinEvent,
+  nextLinkedinStatus,
+} from '../core/stateMachines.js';
+import * as contactRepo from '../db/repositories/contact.repo.js';
+import * as eventRepo from '../db/repositories/event.repo.js';
+import * as settingRepo from '../db/repositories/setting.repo.js';
+import { logger } from '../logger.js';
+import { autoDraftDmForContact } from './dmDraftRenderer.js';
+import { detectAndDraftFollowups } from './followups.js';
+import { automationScheduler } from './linkedinAutomation.js';
+import {
+  classifyToolError,
+  getLinkedInMcp,
+  LinkedInMcpUnavailableError,
+} from './linkedinMcp.js';
+import { SETTING_KEYS } from './settingsSeeder.js';
+
+// ─── tunables ────────────────────────────────────────────────────────────────
+
+const POLL_MIN_MS = 30 * 60_000;
+const POLL_MAX_MS = 60 * 60_000;
+/** Recheck cadence while the cycle can't run (disabled / outside window). */
+const RECHECK_MS = 10 * 60_000;
+const FIRST_TICK_DELAY_MS = 90_000; // let boot + seeding settle
+
+/** Page-visit budgets per cycle — polling must stay light (D11 pacing). */
+const MAX_PROFILE_CHECKS = 3;
+const MAX_CONVERSATION_CHECKS = 5;
+const INBOX_LIMIT = 20;
+
+/** Thread snapshots are event payload (JSONB) — cap so one chatty thread
+ *  can't bloat the log. 20k chars ≈ a very long conversation. */
+const SNAPSHOT_MAX_CHARS = 20_000;
+
+const DEFAULT_SEND_WINDOW = '09:30-19:30';
+
+// ─── injectable dependencies ─────────────────────────────────────────────────
+
+/** The contact fields the poller touches (a subset of the repo's Contact). */
+export interface PollerContact {
+  readonly id: number;
+  readonly runId: number;
+  readonly name: string;
+  readonly linkedinUrl: string | null;
+  readonly linkedinStatus: LinkedinStatus;
+  readonly linkedinThreadId: string | null;
+}
+
+export interface PollerMcp {
+  getPersonProfile(username: string): Promise<unknown>;
+  getMyProfile(): Promise<unknown>;
+  getInbox(limit: number): Promise<unknown>;
+  getConversation(selector: { threadId: string }): Promise<unknown>;
+}
+
+export interface PollerDeps {
+  readonly getSetting: (key: string) => Promise<string | null>;
+  readonly setSetting: (key: string, value: string) => Promise<void>;
+  readonly listByLinkedinStatus: (
+    status: LinkedinStatus,
+  ) => Promise<readonly PollerContact[]>;
+  readonly appendEvent: (
+    contactId: number,
+    event: Parameters<typeof eventRepo.append>[1],
+  ) => Promise<unknown>;
+  readonly updateLinkedinStatus: (
+    contactId: number,
+    status: LinkedinStatus,
+  ) => Promise<void>;
+  readonly updateLinkedinThreadId: (
+    contactId: number,
+    threadId: string,
+  ) => Promise<void>;
+  /** Render + persist the DM draft after an acceptance (reuses the Gmail
+   *  path's renderer; takes the full contact row). */
+  readonly autoDraftDm: (contactId: number) => Promise<unknown>;
+  readonly getMcp: () => PollerMcp | null;
+  readonly tripBreaker: (reason: string) => Promise<void>;
+  /** Draft due follow-ups (§ 8.7). Pure DB work; returns the drafted count. */
+  readonly detectFollowups: (now: Date) => Promise<number>;
+  readonly now?: () => Date;
+  readonly random?: () => number;
+}
+
+function defaultDeps(): PollerDeps {
+  return {
+    getSetting: async (key) => (await settingRepo.get(key))?.value ?? null,
+    setSetting: async (key, value) => {
+      await settingRepo.set(key, value);
+    },
+    listByLinkedinStatus: contactRepo.listByLinkedinStatus,
+    appendEvent: (contactId, event) => eventRepo.append(contactId, event),
+    updateLinkedinStatus: contactRepo.updateLinkedinStatus,
+    updateLinkedinThreadId: contactRepo.updateLinkedinThreadId,
+    autoDraftDm: async (contactId) => {
+      const contact = await contactRepo.getById(contactId);
+      if (!contact) return null;
+      return autoDraftDmForContact(contact);
+    },
+    getMcp: getLinkedInMcp,
+    tripBreaker: (reason) => automationScheduler.tripBreaker(reason),
+    detectFollowups: detectAndDraftFollowups,
+  };
+}
+
+// ─── cycle result (what happened and why — for tests + logs) ────────────────
+
+export interface PollCycleResult {
+  readonly kind:
+    | 'disabled'
+    | 'outside_window'
+    | 'mcp_unavailable'
+    | 'breaker_tripped'
+    | 'completed';
+  readonly acceptances: number;
+  readonly replies: number;
+  readonly threadIdsResolved: number;
+  readonly followupsDrafted?: number;
+  readonly reason?: string;
+}
+
+/** Thrown internally to abort a cycle when a checkpoint-class failure hits. */
+class BreakerTrippedSignal extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+  }
+}
+
+// ─── the poller ──────────────────────────────────────────────────────────────
+
+export class LinkedInMcpPoller {
+  private readonly deps: PollerDeps;
+  private readonly now: () => Date;
+  private readonly random: () => number;
+  private timer: NodeJS.Timeout | null = null;
+  private stopped = true;
+  private ticking = false;
+
+  constructor(deps?: Partial<PollerDeps>) {
+    this.deps = { ...defaultDeps(), ...deps };
+    this.now = this.deps.now ?? (() => new Date());
+    this.random = this.deps.random ?? Math.random;
+  }
+
+  // ── gates ──
+
+  private async isEnabled(): Promise<boolean> {
+    return (
+      (await this.deps.getSetting(SETTING_KEYS.linkedinAutomationEnabled)) ===
+      'true'
+    );
+  }
+
+  private async withinWindow(): Promise<boolean> {
+    const raw =
+      (await this.deps.getSetting(SETTING_KEYS.linkedinSendWindow)) ??
+      DEFAULT_SEND_WINDOW;
+    const window = parseSendWindow(raw) ?? parseSendWindow(DEFAULT_SEND_WINDOW);
+    return window ? isWithinWindow(this.now(), window) : true;
+  }
+
+  // ── MCP error funnel: unavailable aborts quietly, checkpoint trips ──
+
+  private async guardMcpError(err: unknown, context: string): Promise<'retriable'> {
+    if (err instanceof LinkedInMcpUnavailableError) throw err;
+    const classified = classifyToolError(err);
+    if (classified.outcome === 'checkpoint') {
+      const reason = `poll (${context}): [checkpoint] ${classified.reason}`;
+      await this.deps.tripBreaker(reason);
+      throw new BreakerTrippedSignal(reason);
+    }
+    logger.warn(
+      { err, context },
+      'linkedin poll: tool call failed; will retry next cycle',
+    );
+    return 'retriable';
+  }
+
+  // ── pass A: acceptance detection ──
+
+  private async acceptancePass(mcp: PollerMcp): Promise<number> {
+    const targets = (
+      await this.deps.listByLinkedinStatus('CONNECT_SENT')
+    ).slice(0, MAX_PROFILE_CHECKS);
+    let found = 0;
+
+    for (const contact of targets) {
+      const username = contact.linkedinUrl
+        ? extractLinkedInSlug(contact.linkedinUrl)
+        : null;
+      if (!username) {
+        logger.warn(
+          { contactId: contact.id },
+          'linkedin poll: CONNECT_SENT contact without usable username — cannot check acceptance',
+        );
+        continue;
+      }
+
+      let profile: unknown;
+      try {
+        profile = await mcp.getPersonProfile(username);
+      } catch (err) {
+        await this.guardMcpError(err, `acceptance check for contact ${contact.id}`);
+        continue;
+      }
+
+      const text = getSection(profile, 'main_profile');
+      if (!text) {
+        logger.warn(
+          { contactId: contact.id, username },
+          'linkedin poll: profile read returned no main_profile section',
+        );
+        continue;
+      }
+
+      const degree = parseProfileDegree(text);
+      if (degree !== 'first') {
+        logger.debug(
+          { contactId: contact.id, degree },
+          'linkedin poll: no acceptance yet',
+        );
+        continue;
+      }
+
+      const event = makeEvent('linkedin_acceptance_detected', {
+        via: 'linkedin_mcp',
+        mcpStatus: 'profile_1st_degree',
+      });
+      if (!canApplyLinkedinEvent(contact.linkedinStatus, event)) continue;
+      const next = nextLinkedinStatus(contact.linkedinStatus, event);
+      if (next === contact.linkedinStatus) continue; // dup signal — no-op
+
+      await this.deps.appendEvent(contact.id, event);
+      await this.deps.updateLinkedinStatus(contact.id, next);
+      found += 1;
+      logger.info(
+        { contactId: contact.id },
+        'linkedin poll: acceptance detected via profile re-read',
+      );
+      // Inline DM auto-draft, same as the Gmail acceptance path. Non-fatal —
+      // the boot/tick reconciler heals a miss.
+      await this.deps.autoDraftDm(contact.id).catch((err: unknown) => {
+        logger.warn(
+          { err, contactId: contact.id },
+          'linkedin poll: post-acceptance DM auto-draft failed',
+        );
+      });
+    }
+    return found;
+  }
+
+  // ── self display name (needed for reply attribution) ──
+
+  private async resolveSelfName(mcp: PollerMcp): Promise<string | null> {
+    const stored = await this.deps.getSetting(
+      SETTING_KEYS.linkedinSelfDisplayName,
+    );
+    if (stored) return stored;
+
+    let profile: unknown;
+    try {
+      profile = await mcp.getMyProfile();
+    } catch (err) {
+      await this.guardMcpError(err, 'self display-name resolution');
+      return null;
+    }
+    const text = getSection(profile, 'main_profile');
+    const name = text ? extractDisplayNameFromProfile(text) : null;
+    if (!name) {
+      logger.warn(
+        'linkedin poll: could not resolve own display name — reply detection skipped this cycle (set linkedin.self_display_name manually to unblock)',
+      );
+      return null;
+    }
+    await this.deps.setSetting(SETTING_KEYS.linkedinSelfDisplayName, name);
+    logger.info({ name }, 'linkedin poll: resolved own display name');
+    return name;
+  }
+
+  // ── pass B: thread-id resolution ──
+
+  private async threadIdPass(
+    mcp: PollerMcp,
+    dmSent: readonly PollerContact[],
+  ): Promise<{ resolved: number; threadIds: Map<number, string> }> {
+    const threadIds = new Map<number, string>();
+    for (const c of dmSent) {
+      if (c.linkedinThreadId) threadIds.set(c.id, c.linkedinThreadId);
+    }
+
+    const missing = dmSent.filter((c) => !c.linkedinThreadId);
+    if (missing.length === 0) return { resolved: 0, threadIds };
+
+    let inbox: unknown;
+    try {
+      inbox = await mcp.getInbox(INBOX_LIMIT);
+    } catch (err) {
+      await this.guardMcpError(err, 'inbox read for thread-id resolution');
+      return { resolved: 0, threadIds };
+    }
+
+    const refs = parseInboxThreadRefs(
+      (inbox as { references?: unknown }).references,
+    );
+    const byName = new Map<string, string>();
+    for (const ref of refs) {
+      // First occurrence wins — the inbox is newest-first, and the newest
+      // thread with that person is the one our DM lives in.
+      const key = ref.participantName.toLowerCase();
+      if (!byName.has(key)) byName.set(key, ref.threadId);
+    }
+
+    let resolved = 0;
+    for (const contact of missing) {
+      const threadId = byName.get(contact.name.trim().toLowerCase());
+      if (!threadId) continue;
+      await this.deps.updateLinkedinThreadId(contact.id, threadId);
+      threadIds.set(contact.id, threadId);
+      resolved += 1;
+      logger.info(
+        { contactId: contact.id, threadId },
+        'linkedin poll: thread id resolved from inbox',
+      );
+    }
+    return { resolved, threadIds };
+  }
+
+  // ── pass C: reply detection ──
+
+  private async replyPass(
+    mcp: PollerMcp,
+    dmSent: readonly PollerContact[],
+    threadIds: ReadonlyMap<number, string>,
+    selfName: string,
+  ): Promise<number> {
+    const targets = dmSent
+      .filter((c) => threadIds.has(c.id))
+      .slice(0, MAX_CONVERSATION_CHECKS);
+    let found = 0;
+
+    for (const contact of targets) {
+      const threadId = threadIds.get(contact.id);
+      if (!threadId) continue;
+
+      let conv: unknown;
+      try {
+        conv = await mcp.getConversation({ threadId });
+      } catch (err) {
+        await this.guardMcpError(err, `conversation read for contact ${contact.id}`);
+        continue;
+      }
+
+      const text = getSection(conv, 'conversation');
+      if (!text) {
+        logger.warn(
+          { contactId: contact.id, threadId },
+          'linkedin poll: conversation read returned no text',
+        );
+        continue;
+      }
+
+      const parse = parseConversationForReply(text, contact.name, selfName);
+      if (!parse.inbound) {
+        logger.debug(
+          { contactId: contact.id, reason: parse.reason },
+          'linkedin poll: no new inbound message',
+        );
+        continue;
+      }
+
+      const event = makeEvent('reply_received', {
+        channel: 'linkedin',
+        snippet: parse.snippet,
+        via: 'mcp_inbox',
+        threadId,
+        threadSnapshot: text.slice(0, SNAPSHOT_MAX_CHARS),
+      });
+      if (!canApplyLinkedinEvent(contact.linkedinStatus, event)) continue;
+      const next = nextLinkedinStatus(contact.linkedinStatus, event);
+      if (next === contact.linkedinStatus) continue; // already REPLIED
+
+      await this.deps.appendEvent(contact.id, event);
+      await this.deps.updateLinkedinStatus(contact.id, next);
+      found += 1;
+      logger.info(
+        { contactId: contact.id, threadId },
+        'linkedin poll: reply detected via MCP inbox',
+      );
+    }
+    return found;
+  }
+
+  // ── one cycle ──
+
+  /** Run one polling cycle. Exposed for tests; `start()` drives the timer. */
+  async runPollCycle(): Promise<PollCycleResult> {
+    const none = { acceptances: 0, replies: 0, threadIdsResolved: 0 };
+
+    if (!(await this.isEnabled())) return { kind: 'disabled', ...none };
+    if (!(await this.withinWindow())) return { kind: 'outside_window', ...none };
+    const mcp = this.deps.getMcp();
+    if (!mcp) return { kind: 'disabled', ...none, reason: 'mcp not configured' };
+
+    try {
+      const acceptances = await this.acceptancePass(mcp);
+
+      const dmSent = await this.deps.listByLinkedinStatus('DM_SENT');
+      let threadIdsResolved = 0;
+      let replies = 0;
+      if (dmSent.length > 0) {
+        const { resolved, threadIds } = await this.threadIdPass(mcp, dmSent);
+        threadIdsResolved = resolved;
+        if (threadIds.size > 0) {
+          const selfName = await this.resolveSelfName(mcp);
+          if (selfName) {
+            replies = await this.replyPass(mcp, dmSent, threadIds, selfName);
+          }
+        }
+      }
+
+      // Pass D: follow-up detection (§ 8.7) — pure DB work. Failures are
+      // non-fatal: log and let the next cycle retry.
+      let followupsDrafted = 0;
+      try {
+        followupsDrafted = await this.deps.detectFollowups(this.now());
+      } catch (err) {
+        logger.error({ err }, 'linkedin poll: follow-up detection failed');
+      }
+
+      return {
+        kind: 'completed',
+        acceptances,
+        replies,
+        threadIdsResolved,
+        followupsDrafted,
+      };
+    } catch (err) {
+      if (err instanceof BreakerTrippedSignal) {
+        return { kind: 'breaker_tripped', ...none, reason: err.reason };
+      }
+      if (err instanceof LinkedInMcpUnavailableError) {
+        return { kind: 'mcp_unavailable', ...none };
+      }
+      throw err;
+    }
+  }
+
+  // ── lifecycle ──
+
+  start(): void {
+    if (!this.stopped) return;
+    this.stopped = false;
+    logger.info('linkedin mcp poller started');
+    this.scheduleNext(FIRST_TICK_DELAY_MS);
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+  }
+
+  private pollDelayMs(): number {
+    return Math.floor(
+      POLL_MIN_MS + this.random() * (POLL_MAX_MS - POLL_MIN_MS),
+    );
+  }
+
+  private scheduleNext(delayMs: number): void {
+    if (this.stopped) return;
+    this.timer = setTimeout(() => {
+      void this.tick();
+    }, delayMs);
+    this.timer.unref();
+  }
+
+  private async tick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    let delay = RECHECK_MS;
+    try {
+      const result = await this.runPollCycle();
+      delay = result.kind === 'completed' ? this.pollDelayMs() : RECHECK_MS;
+      if (result.kind === 'completed') {
+        logger.info({ result }, 'linkedin poll: cycle completed');
+      } else {
+        logger.debug({ result }, 'linkedin poll: cycle skipped');
+      }
+    } catch (err) {
+      logger.error({ err }, 'linkedin poll: cycle failed');
+    } finally {
+      this.ticking = false;
+      this.scheduleNext(delay);
+    }
+  }
+}
+
+// ─── process-wide singleton ──────────────────────────────────────────────────
+
+export const linkedinMcpPoller = new LinkedInMcpPoller();

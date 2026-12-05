@@ -470,7 +470,7 @@ DM_SENT          ──[reply_received channel=linkedin]──> REPLIED
 **Changed from spec (as-built, Nov 2026 — phase-5.3c):**
 
 - New terminal status `SKIPPED` added to `LinkedinStatus` for the Queue UI's Skip CTA. Distinct from `DECLINED` on purpose: DECLINED connotes "they declined us" or "no response in N days"; SKIPPED connotes "I (the user) decided not to send". Both are terminal; the event-log payload (`queue_skipped { kind: 'dm' }` vs. `30_days_silent`) carries the full reason for replay.
-- Transition `DM_DRAFTED → SKIPPED` on `queue_skipped { kind: 'dm' }`. The payload's `kind: 'connect'` discriminator is reserved for a future Connect-tab Skip CTA; v1 doesn't wire it (state machine passes through as a no-op).
+- Transition `DM_DRAFTED → SKIPPED` on `queue_skipped { kind: 'dm' }`. ~~The payload's `kind: 'connect'` discriminator is reserved for a future Connect-tab Skip CTA; v1 doesn't wire it (state machine passes through as a no-op).~~ *(Superseded in phase-8.4: `kind: 'connect'` is now wired — see the D11 block below.)*
 
 **Changed from spec (as-built, Dec 2026 — D11 approval-gated automation):**
 
@@ -482,6 +482,8 @@ DM_SENT          ──[reply_received channel=linkedin]──> REPLIED
   ```
   The direct `DM_DRAFTED → DM_SENT` transition is kept for the manual fallback mode (user sent it themselves on LinkedIn via the Queue flow).
 - `CONNECT_DRAFTED → CONNECT_SENT` is now normally machine-driven (scheduler → MCP `connect_with_person`), same transition, `via` in the payload distinguishes.
+- Transition `CONNECT_DRAFTED → SKIPPED` on `queue_skipped { kind: 'connect', reason, via: 'linkedin_mcp' }` (phase-8.4): written by the connect automation when the profile can never take a connection request (`follow_only`, `connect_unavailable`, …) or the stored URL has no usable username. Illegal from `CONNECT_SENT` onward (the invite is already out). There is still no user-facing Connect-side Skip CTA.
+- When `connect_with_person` reports `already_connected`/`accepted`, the provider synthesizes `linkedin_connect_sent` + `linkedin_acceptance_detected { via: 'linkedin_mcp', mcpStatus }` so the log reads drafted → sent → accepted, then kicks the DM-draft reconciler. `pending` (an invite was already outstanding) records `linkedin_connect_sent { mcpStatus: 'pending' }` — an invite exists, watch for acceptance. Conservative cap note: `pending`/`already_connected` results still count toward the automated connect caps (they carry `via: 'linkedin_mcp'`); rare enough that the simpler accounting wins.
 - Follow-ups are tracked as events only (`followup_drafted/approved/sent`) on contacts in `DM_SENT`; no new status — `DM_SENT` remains current until `REPLIED`.
 
 A transition that's not in the table throws — this catches bugs where we try to update status in the wrong order (e.g., `SENT → QUEUED` would be nonsense).

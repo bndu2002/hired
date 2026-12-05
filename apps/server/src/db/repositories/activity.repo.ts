@@ -59,6 +59,8 @@ interface ContactRow {
   gmail_status: string;
   linkedin_status: string;
   linkedin_dm_draft: string | null;
+  sentiment: string | null;
+  intent_label: string | null;
   last_activity: Date;
 }
 
@@ -101,6 +103,9 @@ export interface ActivityContact {
   readonly gmailStatus: GmailStatus;
   readonly linkedinStatus: LinkedinStatus;
   readonly linkedinDmDraft: string | null;
+  /** From Gemini reply classification (Phase 6); null until classified. */
+  readonly sentiment: 'POSITIVE' | 'NEGATIVE' | null;
+  readonly intentLabel: string | null;
   readonly lastActivity: string;
 }
 
@@ -128,6 +133,7 @@ export const TIMELINE_EVENT_TYPES: readonly EventType[] = [
   'linkedin_connect_sent',
   'linkedin_acceptance_detected',
   'linkedin_dm_sent',
+  'followup_sent',
   'gmail_sent',
   'gmail_bounced',
   'reply_received',
@@ -168,6 +174,8 @@ function rowToContact(r: ContactRow): ActivityContact {
     gmailStatus: r.gmail_status as GmailStatus,
     linkedinStatus: r.linkedin_status as LinkedinStatus,
     linkedinDmDraft: r.linkedin_dm_draft,
+    sentiment: r.sentiment as ActivityContact['sentiment'],
+    intentLabel: r.intent_label,
     lastActivity: r.last_activity.toISOString(),
   };
 }
@@ -233,7 +241,8 @@ export async function listContactsForRuns(
     SELECT
       id, run_id, name, title, email, email_verified,
       linkedin_url, selected_for_gmail, selected_for_linkedin,
-      gmail_status, linkedin_status, linkedin_dm_draft, last_activity
+      gmail_status, linkedin_status, linkedin_dm_draft,
+      sentiment, intent_label, last_activity
     FROM contacts
     WHERE run_id = ANY($1::int[])
     ORDER BY run_id, id

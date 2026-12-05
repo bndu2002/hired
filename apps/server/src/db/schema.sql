@@ -66,11 +66,16 @@ CREATE TABLE IF NOT EXISTS contacts (
                                             -- PENDING | QUEUED | SENT | REPLIED | BOUNCED | FAILED
     linkedin_status          VARCHAR(32) DEFAULT 'PENDING',
                                             -- PENDING | CONNECT_DRAFTED | CONNECT_SENT
-                                            -- | CONNECTED | DM_DRAFTED | DM_SENT | REPLIED
-                                            -- | DECLINED | SKIPPED
+                                            -- | CONNECTED | DM_DRAFTED | DM_APPROVED
+                                            -- | DM_SENT | REPLIED | DECLINED | SKIPPED
+                                            -- DM_APPROVED = user approved the draft in
+                                            -- the Approvals view; scheduler sends (D11).
                                             -- SKIPPED = user hit "Skip" on a DM card
-                                            -- in the Queue UI (phase-5.3c). Terminal.
+                                            -- in the Queue UI (phase-5.3c), or the D11
+                                            -- automation found the action impossible
+                                            -- (phase-8.4). Terminal.
     gmail_thread_id          VARCHAR(255),
+    linkedin_thread_id       VARCHAR(255),         -- LinkedIn messaging thread (D11 § 8.5)
     linkedin_dm_draft        TEXT,                 -- rendered template, ready to send
     discovered_via           VARCHAR(32),          -- which DiscoverySource adapter (D4 telemetry)
     email_found_via          VARCHAR(32),          -- which EmailFinder adapter
@@ -89,6 +94,11 @@ CREATE INDEX IF NOT EXISTS idx_contacts_linkedin_status ON contacts(linkedin_sta
 CREATE INDEX IF NOT EXISTS idx_contacts_linkedin_url
     ON contacts(linkedin_url)
     WHERE linkedin_url IS NOT NULL;
+
+-- Partial: only rows with a LinkedIn thread id (D11 reply polling, § 8.5).
+CREATE INDEX IF NOT EXISTS idx_contacts_linkedin_thread
+    ON contacts(linkedin_thread_id)
+    WHERE linkedin_thread_id IS NOT NULL;
 
 -- -----------------------------------------------------------------------------
 -- Append-only event log. Never UPDATE, never DELETE. (D3)

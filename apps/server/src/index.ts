@@ -24,6 +24,7 @@ import {
 } from './jobs/inboundPoll.cron.js';
 import { activityRouter } from './routes/activity.routes.js';
 import { agentRouter } from './routes/agent.routes.js';
+import { approvalsRouter } from './routes/approvals.routes.js';
 import { authPublicRouter, authProtectedRouter } from './routes/auth.routes.js';
 import { devRouter } from './routes/dev.routes.js';
 import { discoveryTestRouter } from './routes/discoveryTest.routes.js';
@@ -36,9 +37,13 @@ import {
   emailFinderRegistry,
   emailVerifierRegistry,
 } from './services/providerRegistry.js';
+import { createConnectActionProvider } from './services/connectAutomation.js';
+import { createDmActionProvider } from './services/dmAutomation.js';
+import { createFollowupActionProvider } from './services/followupAutomation.js';
 import { reconcileMissingDmDrafts } from './services/dmDraftReconciler.js';
 import { automationScheduler } from './services/linkedinAutomation.js';
 import { getLinkedInMcp } from './services/linkedinMcp.js';
+import { linkedinMcpPoller } from './services/linkedinMcpPoller.js';
 import { seedDefaultSettings } from './services/settingsSeeder.js';
 
 // Register adapters once at module load. Keeping this at module scope (not
@@ -142,6 +147,7 @@ export function createApp(): express.Express {
   app.use('/api/settings', settingsRouter);
   app.use('/api/linkedin-queue', linkedinQueueRouter);
   app.use('/api/linkedin-automation', linkedinAutomationRouter);
+  app.use('/api/approvals', approvalsRouter);
   app.use('/api/activity', activityRouter);
   // Protected OAuth endpoints (list/disconnect) — normal dashboard XHR.
   app.use('/api/auth', authProtectedRouter);
@@ -187,9 +193,16 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     // D11 automation scheduler. Starts only when the MCP server path is
     // configured; even then the kill switch (automation_enabled, seeded
     // false) gates every action, so starting the loop is always safe.
-    // Action providers register here as Phases 8.4/8.6/8.7 land.
+    // Provider registration order = priority: connect first (§ 8.4);
+    // DM (§ 8.6) and follow-up (§ 8.7) providers append here as they land.
     if (config.LINKEDIN_MCP_DIR !== undefined) {
+      automationScheduler.registerProvider(createConnectActionProvider());
+      automationScheduler.registerProvider(createDmActionProvider());
+      automationScheduler.registerProvider(createFollowupActionProvider());
       automationScheduler.start();
+      // Detection poller (§ 8.5): acceptance + reply polling through the
+      // same MCP client (tool calls are serialized inside the client).
+      linkedinMcpPoller.start();
     } else {
       logger.info(
         'LINKEDIN_MCP_DIR not set — LinkedIn automation scheduler not started (manual Queue flow only)',
@@ -201,6 +214,7 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     logger.info({ signal }, 'shutting down');
     stopInboundPollCron();
     automationScheduler.stop();
+    linkedinMcpPoller.stop();
     getLinkedInMcp()
       ?.close()
       .catch((err: unknown) => {

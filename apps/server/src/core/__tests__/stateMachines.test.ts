@@ -40,6 +40,12 @@ function dmDrafted(): AppEvent {
 function dmSent(): AppEvent {
   return { type: 'linkedin_dm_sent', payload: {} };
 }
+function dmApproved(): AppEvent {
+  return {
+    type: 'linkedin_dm_approved',
+    payload: { approvedText: 'approved text' },
+  };
+}
 function queueSkipped(kind: 'connect' | 'dm'): AppEvent {
   return { type: 'queue_skipped', payload: { kind } };
 }
@@ -121,12 +127,69 @@ describe('nextLinkedinStatus — happy path transitions', () => {
     ).toBe('SKIPPED');
   });
 
-  it('queue_skipped(connect) is a no-op in v1 (Connect-side skip not wired)', () => {
-    // The payload discriminates: kind:'dm' flips to SKIPPED, kind:'connect'
-    // passes through as a no-op until a Connect-tab Skip CTA ships.
+  it('CONNECT_DRAFTED + queue_skipped(connect) → SKIPPED (phase-8.4 automation)', () => {
+    // The D11 connect automation writes this when the MCP reports the
+    // profile can never take a connection request (follow_only,
+    // connect_unavailable, …) or the stored URL has no usable username.
     expect(
       nextLinkedinStatus('CONNECT_DRAFTED', queueSkipped('connect')),
-    ).toBe('CONNECT_DRAFTED');
+    ).toBe('SKIPPED');
+  });
+
+  it('SKIPPED + queue_skipped(connect) → SKIPPED (idempotent)', () => {
+    expect(
+      nextLinkedinStatus('SKIPPED', queueSkipped('connect')),
+    ).toBe('SKIPPED');
+  });
+
+  it('CONNECT_SENT + queue_skipped(connect) throws (invite already out)', () => {
+    expect(() =>
+      nextLinkedinStatus('CONNECT_SENT', queueSkipped('connect')),
+    ).toThrow(/illegal transition/);
+  });
+
+  it('PENDING + queue_skipped(connect) throws (nothing drafted to skip)', () => {
+    expect(() =>
+      nextLinkedinStatus('PENDING', queueSkipped('connect')),
+    ).toThrow(/illegal transition/);
+  });
+
+  // ── D11 approval gate (phase-8.6) ──
+
+  it('DM_DRAFTED + dm_approved → DM_APPROVED', () => {
+    expect(nextLinkedinStatus('DM_DRAFTED', dmApproved())).toBe('DM_APPROVED');
+  });
+
+  it('DM_APPROVED + dm_sent → DM_SENT (the automated send)', () => {
+    expect(nextLinkedinStatus('DM_APPROVED', dmSent())).toBe('DM_SENT');
+  });
+
+  it('DM_DRAFTED + dm_sent → DM_SENT still legal (manual fallback mode)', () => {
+    expect(nextLinkedinStatus('DM_DRAFTED', dmSent())).toBe('DM_SENT');
+  });
+
+  it('DM_APPROVED + queue_skipped(dm) → SKIPPED (un-approve before send)', () => {
+    expect(nextLinkedinStatus('DM_APPROVED', queueSkipped('dm'))).toBe(
+      'SKIPPED',
+    );
+  });
+
+  it('DM_APPROVED + reply → REPLIED (they messaged first)', () => {
+    expect(nextLinkedinStatus('DM_APPROVED', reply('linkedin'))).toBe(
+      'REPLIED',
+    );
+  });
+
+  it('dm_approved from CONNECTED throws (nothing drafted to approve)', () => {
+    expect(() => nextLinkedinStatus('CONNECTED', dmApproved())).toThrow(
+      /illegal transition/,
+    );
+  });
+
+  it('dm_approved from DM_SENT throws (too late to approve)', () => {
+    expect(() => nextLinkedinStatus('DM_SENT', dmApproved())).toThrow(
+      /illegal transition/,
+    );
   });
 
   it('CONNECTED + queue_skipped(dm) throws (no DM has been drafted yet)', () => {

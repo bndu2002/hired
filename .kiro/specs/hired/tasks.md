@@ -596,42 +596,46 @@ Not blocking the 6-day interview target. Order these by whatever's biting hardes
 
 ### 8.4 Connect automation
 
-- [ ] Scheduler picks up `CONNECT_DRAFTED` contacts (Run-modal Send = bulk approval for bare connects per D11)
-- [ ] `connect_with_person` WITHOUT note (Flow B invariant — bare connects)
-- [ ] Map results: `connected/pending-after-send` → `linkedin_connect_sent {via}`; `already_connected` → synthesize `linkedin_connect_sent` + `linkedin_acceptance_detected` (state machine already tolerates); `connect_unavailable/follow_only` → mark skipped with reason
+- [x] Scheduler picks up `CONNECT_DRAFTED` contacts (Run-modal Send = bulk approval for bare connects per D11)
+- [x] `connect_with_person` WITHOUT note (Flow B invariant — bare connects)
+- [x] Map results: `connected/pending-after-send` → `linkedin_connect_sent {via}`; `already_connected` → synthesize `linkedin_connect_sent` + `linkedin_acceptance_detected` (state machine already tolerates); `connect_unavailable/follow_only` → mark skipped with reason
 
 **Tests:** integration — each result status lands the right events + status; re-run is idempotent.
 
 ### 8.5 Acceptance + reply polling via MCP
 
-- [ ] Poll loop (30–60 min jitter, inside window): for contacts in `CONNECT_SENT`, re-read profile → acceptance → existing auto-DM-draft path fires (dmDraftRenderer + reconciler untouched)
-- [ ] Inbox poll: `get_inbox` → match conversations to contacts by profile URL/name → `get_conversation` → new inbound messages become `reply_received { channel:'linkedin', via:'mcp_inbox', snippet }` events; store thread snapshot in the event payload for the Responses tab
-- [ ] Gmail notification path stays on as secondary (no changes); dedupe: acceptance already detected → second signal is a no-op (state machine tolerance already shipped in 5.3c)
+- [x] Poll loop (30–60 min jitter, inside window): for contacts in `CONNECT_SENT`, re-read profile → acceptance → existing auto-DM-draft path fires (dmDraftRenderer + reconciler untouched)
+- [x] Inbox poll: `get_inbox` → match conversations to contacts by profile URL/name → `get_conversation` → new inbound messages become `reply_received { channel:'linkedin', via:'mcp_inbox', snippet }` events; store thread snapshot in the event payload for the Responses tab
+- [x] Gmail notification path stays on as secondary (no changes); dedupe: acceptance already detected → second signal is a no-op (state machine tolerance already shipped in 5.3c)
+- Implementation notes (as built, Dec 2026): acceptance = `get_person_profile` main-text degree parse (en-US "· 1st" badge; MCP server pins its browser locale). Replies read conversations BY THREAD ID (new `contacts.linkedin_thread_id`, migration 0006) — resolved once per contact by matching `get_inbox`'s click-derived references to contact names; 8.6's send path will store it directly from send_message results. Message attribution needs the account's display name: resolved once via `get_my_profile` into `linkedin.self_display_name` (seeded empty, never guessed; reply pass skips while unresolved). Parsers in `core/linkedinMcpParsers.ts` are fixture-tested with SYNTHETIC en-US fixtures — § 8.9's live drill must validate them against real captures. All MCP tool calls now serialize through one queue in the client (one Chrome session; scheduler + poller can't interleave navigations). Checkpoint-class poll failures trip the shared breaker.
 
 **Tests:** integration with fixture inbox/conversation payloads — acceptance flips + DM drafts; replies recorded once across both signals.
 
 ### 8.6 Approvals (the human gate)
 
-- [ ] `POST /api/approvals/:contactId/approve-dm` — body `{ text }` (user may have edited); writes `linkedin_dm_approved { approvedText }`, status → `DM_APPROVED`, updates `linkedin_dm_draft` to the approved text
-- [ ] Same for follow-ups (`approve-followup`)
-- [ ] Web: Approvals view (evolve `LinkedinQueuePage`) — pending DM/follow-up drafts with editable text, Approve / Skip buttons, automation status banner (paused reason, cap usage, next send ETA)
-- [ ] Manual fallback mode: when automation disabled, the old Queue flow renders instead (existing code)
+- [x] `POST /api/approvals/:contactId/approve-dm` — body `{ text }` (user may have edited); writes `linkedin_dm_approved { approvedText }`, status → `DM_APPROVED`, updates `linkedin_dm_draft` to the approved text
+- [x] Same for follow-ups (`approve-followup`) — landed with § 8.7 (plus `dismiss-followup`)
+- [x] Web: Approvals view (evolve `LinkedinQueuePage`) — pending DM/follow-up drafts with editable text, Approve / Skip buttons, automation status banner (paused reason, cap usage, next send ETA)
+- [x] Manual fallback mode: when automation disabled, the old Queue flow renders instead (existing code)
+- Implementation notes (as built, Dec 2026): DM send provider (`dmAutomation.ts`) registered after connect; sends `contacts.linkedin_dm_draft` verbatim (the approvals service writes the approved text there BEFORE flipping status, so the sender can never read stale text); persists the send result's thread id for the § 8.5 reply poller. Queue GET gained `approvedDm` (DM_APPROVED rows) so approved-but-unsent DMs stay visible and cancellable (skip = un-approve, legal from DM_APPROVED). Banner renders whenever MCP is configured; page falls back to the manual flow whenever automation is off.
 
 **Tests:** integration — approve → DM_APPROVED → scheduler sends → DM_SENT; edited text is what sends; component tests for the view.
 
 ### 8.7 Follow-ups
 
-- [ ] Follow-up detector in the poll loop: contacts in `DM_SENT`, no `reply_received`, last send ≥ `linkedin.followup_after_business_days` business days ago, no prior `followup_sent` → render `linkedin.followup_template` → `followup_drafted {renderedBody, dueAt}` → appears in Approvals
-- [ ] ⚠ Template text must come from Vandana (templates.md rule). Do NOT invent. Blocked until she provides it.
-- [ ] One follow-up per contact in v1 (no chains)
+- [x] Follow-up detector in the poll loop: contacts in `DM_SENT`, no `reply_received`, last send ≥ `linkedin.followup_after_business_days` business days ago, no prior `followup_sent` → render `linkedin.followup_template` → `followup_drafted {renderedBody, dueAt}` → appears in Approvals
+- [x] ⚠ Template text must come from Vandana (templates.md rule). Do NOT invent. ~~Blocked until she provides it.~~ (Provided Dec 4 2026 — templates.md § 4, seeded in 8.1.)
+- [x] One follow-up per contact in v1 (no chains)
+- Implementation notes (as built, Dec 2026): follow-ups are events-only (`services/followups.ts` lifecycle reducer: none → drafted → approved → sent, with `queue_skipped {kind:'followup'}` as a status-neutral dismissal — new kind, state-machine pass-through). Detector runs as pass D of the poller cycle (pure DB). Send provider (`followupAutomation.ts`, registered third) prefers `reply_to_conversation` on the stored thread id, falls back to `send_message`; `followup_sent {via}` feeds the daily cap; business-day math in `core/businessDays.ts` (weekends skipped, no holiday calendar in v1). Approvals UI gained a third Follow-up tab (editable draft → Approve / Dismiss; approved cards cancellable until sent).
 
 **Tests:** unit for the business-day math; integration for the full drafted→approved→sent path.
 
 ### 8.8 My Activity integration
 
-- [ ] Timeline rows for the new events: `followup_sent` → `Follow-up` (the brief's vocabulary already reserves it); approval events stay filtered out (internal)
-- [ ] Responses tab (folds in Phase 6.1, per the Oct 31 SS): grouped by job, positive/negative count pills, per-reply card with sentiment badge + intent label + expandable full thread from the stored conversation snapshots
-- [ ] Automation status surfaced in the top bar or My Activity header (small "automation: on/paused" chip)
+- [x] Timeline rows for the new events: `followup_sent` → `Follow-up` (the brief's vocabulary already reserves it); approval events stay filtered out (internal)
+- [x] Responses tab (folds in Phase 6.1, per the Oct 31 SS): grouped by job, positive/negative count pills, per-reply card with sentiment badge + intent label + expandable full thread from the stored conversation snapshots
+- [x] Automation status surfaced in the top bar or My Activity header (small "automation: on/paused" chip)
+- Implementation notes (as built, Dec 2026): `ActivityContactView` gained `sentiment`/`intentLabel` (contact columns — null until Phase 6 classification ships; UI shows an honest UNCLASSIFIED badge) and `reply` (count, lastAt, lastSnippet, threadSnapshot aggregated from `reply_received` events). The Responses tab renders a dedicated job-grouped card view; the All Activity table is unchanged. The automation chip reads the § 8.3 status endpoint and renders only when MCP is configured.
 
 **Tests:** component — timeline renders Follow-up row; Responses groups and expands threads.
 

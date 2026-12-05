@@ -48,6 +48,7 @@ const LINKEDIN_TRANSITIONS: Readonly<
     | 'linkedin_connect_sent'
     | 'linkedin_acceptance_detected'
     | 'linkedin_dm_drafted'
+    | 'linkedin_dm_approved'
     | 'linkedin_dm_sent',
     { readonly from: ReadonlySet<LinkedinStatus>; readonly to: LinkedinStatus }
   >
@@ -81,30 +82,48 @@ const LINKEDIN_TRANSITIONS: Readonly<
     from: new Set(['CONNECTED']),
     to: 'DM_DRAFTED',
   },
+  linkedin_dm_approved: {
+    // The D11 human gate (phase-8.6): only a drafted DM can be approved.
+    from: new Set(['DM_DRAFTED']),
+    to: 'DM_APPROVED',
+  },
   linkedin_dm_sent: {
-    from: new Set(['CONNECTED', 'DM_DRAFTED']),
+    // DM_APPROVED → DM_SENT is the automated path (scheduler → MCP send).
+    // CONNECTED / DM_DRAFTED → DM_SENT stays legal for the manual fallback
+    // (the user sent it themselves on LinkedIn and marked it in the Queue).
+    from: new Set(['CONNECTED', 'DM_DRAFTED', 'DM_APPROVED']),
     to: 'DM_SENT',
   },
 };
 
-/** Statuses from which a received DM counts as a reply. */
+/** Statuses from which a received DM counts as a reply. DM_APPROVED is
+ *  included: they can message us first while our approved DM waits its
+ *  turn in the send queue. */
 const LINKEDIN_REPLY_FROM: ReadonlySet<LinkedinStatus> = new Set([
   'CONNECTED',
   'DM_DRAFTED',
+  'DM_APPROVED',
   'DM_SENT',
   'REPLIED',
 ]);
 
 /**
- * Statuses from which the user can SKIP a contact (hit the Skip CTA in the
- * Queue UI). `queue_skipped` with `kind: 'dm'` is legal from DM_DRAFTED
- * (we drafted a DM, the user decides not to send); kind 'connect' is not
- * wired yet — the Connect tab doesn't have a Skip button in v1 (requested
- * phase-5.3c, DM-only scope). Add CONNECT_DRAFTED here if a Connect-side
- * Skip ever lands.
+ * Statuses from which a contact can be SKIPPED, per `queue_skipped` kind.
+ *
+ *   kind 'dm'      — the user hit Skip on a drafted DM (Queue UI, phase-5.3c).
+ *   kind 'connect' — the D11 connect automation found the profile can never
+ *                    take a connection request (`follow_only`,
+ *                    `connect_unavailable`, …) or the stored URL has no
+ *                    usable username. Wired in phase-8.4; the Connect tab
+ *                    still has no user-facing Skip CTA.
  */
 const LINKEDIN_DM_SKIP_FROM: ReadonlySet<LinkedinStatus> = new Set([
   'DM_DRAFTED',
+  // Un-approve / cancel before the scheduler sends (phase-8.6, design.md § 6).
+  'DM_APPROVED',
+]);
+const LINKEDIN_CONNECT_SKIP_FROM: ReadonlySet<LinkedinStatus> = new Set([
+  'CONNECT_DRAFTED',
 ]);
 
 /**
@@ -129,15 +148,19 @@ export function nextLinkedinStatus(
     return 'REPLIED';
   }
 
-  // queue_skipped is cross-channel too — kind: 'dm' affects LinkedIn status.
-  // kind: 'connect' is reserved for a future Connect-tab Skip CTA; not
-  // wired in v1.
+  // queue_skipped — kind picks which statuses may skip (see the sets above).
+  // kind 'followup' dismisses only the follow-up lifecycle (§ 8.7): the
+  // contact's own status never changes, so it's a pass-through here.
   if (event.type === 'queue_skipped') {
-    if (event.payload.kind !== 'dm') return current;
+    if (event.payload.kind === 'followup') return current;
+    const skipFrom =
+      event.payload.kind === 'dm'
+        ? LINKEDIN_DM_SKIP_FROM
+        : LINKEDIN_CONNECT_SKIP_FROM;
     if (current === 'SKIPPED') return current; // idempotent
-    if (!LINKEDIN_DM_SKIP_FROM.has(current)) {
+    if (!skipFrom.has(current)) {
       throw new Error(
-        `linkedin state machine: illegal transition ${current} + queue_skipped(dm)`,
+        `linkedin state machine: illegal transition ${current} + queue_skipped(${event.payload.kind})`,
       );
     }
     return 'SKIPPED';

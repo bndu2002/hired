@@ -63,23 +63,69 @@ export interface EventPayloads {
 
   // LinkedIn path (Flow B)
   linkedin_connect_drafted: Record<string, never>;        // no payload needed
-  linkedin_connect_sent: Record<string, never>;
+  linkedin_connect_sent: {
+    /** 'linkedin_mcp' when the D11 automation sent it; absent for manual
+     *  Queue sends. Cap accounting filters on this (design.md § 11). */
+    via?: 'linkedin_mcp';
+    /** Raw `connect_with_person` status for the audit trail — 'connected'
+     *  (this call sent it), 'pending' (invite was already outstanding),
+     *  'already_connected' / 'accepted' (event is synthesized so the log
+     *  reads drafted → sent → accepted). */
+    mcpStatus?: string;
+  };
   linkedin_acceptance_detected: {
-    fromGmailMessageId: string;
+    /** Set when detected from a LinkedIn notification email (Gmail poller). */
+    fromGmailMessageId?: string;
+    /** Set when detected/synthesized by the D11 MCP automation instead. */
+    via?: 'linkedin_mcp';
+    mcpStatus?: string;
   };
   linkedin_dm_drafted: {
     renderedBody: string;
   };
-  linkedin_dm_sent: Record<string, never>;
+  /** The D11 human gate: the user approved this exact text for sending.
+   *  The scheduler sends ONLY what an approval event carries. */
+  linkedin_dm_approved: {
+    approvedText: string;
+  };
+  linkedin_dm_sent: {
+    /** 'linkedin_mcp' when the automation sent it; absent for manual sends. */
+    via?: 'linkedin_mcp';
+    /** LinkedIn messaging thread id from the send result, when returned. */
+    threadId?: string;
+  };
 
   // Reply handling
   reply_received: {
     channel: 'gmail' | 'linkedin';
     snippet: string;
+    /** 'mcp_inbox' when the D11 LinkedIn MCP poller detected it; absent for
+     *  the Gmail-notification path. */
+    via?: string;
+    /** LinkedIn messaging thread id the reply was read from. */
+    threadId?: string;
+    /** Cleaned full-thread text at detection time — the Responses tab's
+     *  expandable conversation view reads this (design.md § 11). */
+    threadSnapshot?: string;
   };
   reply_classified: {
     sentiment: 'POSITIVE' | 'NEGATIVE';
     intent: string;
+  };
+
+  // Follow-ups (D11 § 8.7 — tracked as events only; no status change, the
+  // contact stays DM_SENT until REPLIED)
+  followup_drafted: {
+    renderedBody: string;
+    /** When the cadence made it due (ISO). */
+    dueAt: string;
+  };
+  followup_approved: {
+    approvedText: string;
+  };
+  followup_sent: {
+    via?: 'linkedin_mcp';
+    threadId?: string;
   };
 
   // User-driven
@@ -87,7 +133,14 @@ export interface EventPayloads {
     note?: string;
   };
   queue_skipped: {
-    kind: 'connect' | 'dm';
+    /** 'followup' dismisses a drafted/approved follow-up WITHOUT changing
+     *  the contact's status (the contact stays DM_SENT; only the follow-up
+     *  lifecycle ends). 'connect'/'dm' flip the contact to SKIPPED. */
+    kind: 'connect' | 'dm' | 'followup';
+    /** Why automation skipped it (the MCP status / human-readable cause);
+     *  absent when the user clicked Skip themselves. */
+    reason?: string;
+    via?: 'linkedin_mcp';
   };
   run_completed: Record<string, never>;
 }

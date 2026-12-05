@@ -38,6 +38,7 @@ const LinkedinStatusSchema = z.enum([
   'CONNECT_SENT',
   'CONNECTED',
   'DM_DRAFTED',
+  'DM_APPROVED',
   'DM_SENT',
   'REPLIED',
   'DECLINED',
@@ -61,6 +62,14 @@ const TimelineEntrySchema = z.object({
   tone: TimelineToneSchema,
 });
 
+/** Aggregated reply info for the Responses tab (D11 § 8.8). */
+const ContactReplySchema = z.object({
+  count: z.number(),
+  lastAt: z.string(),
+  lastSnippet: z.string(),
+  threadSnapshot: z.string().nullable(),
+});
+
 const ContactSchema = z.object({
   contactId: z.number(),
   name: z.string(),
@@ -72,6 +81,9 @@ const ContactSchema = z.object({
   linkedinUrl: z.string().nullable(),
   gmailStatus: GmailStatusSchema,
   linkedinStatus: LinkedinStatusSchema,
+  sentiment: z.enum(['POSITIVE', 'NEGATIVE']).nullable().default(null),
+  intentLabel: z.string().nullable().default(null),
+  reply: ContactReplySchema.nullable().default(null),
   linkedinDmDraft: z.string().nullable(),
   timeline: z.object({
     linkedin: z.array(TimelineEntrySchema),
@@ -110,6 +122,7 @@ const ActivityResponseSchema = z.object({
 // ─── exported types (derived from Zod so types + runtime stay in sync) ─────
 
 export type TimelineTone = z.infer<typeof TimelineToneSchema>;
+export type ContactReply = z.infer<typeof ContactReplySchema>;
 export type TimelineEntry = z.infer<typeof TimelineEntrySchema>;
 export type ActivityContact = z.infer<typeof ContactSchema>;
 export type ActivityJob = z.infer<typeof JobSchema>;
