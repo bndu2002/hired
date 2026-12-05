@@ -20,11 +20,47 @@
  *       any inline call that died mid-flight.
  */
 
+import { config } from '../config/index.js';
 import * as contactRepo from '../db/repositories/contact.repo.js';
 import * as eventRepo from '../db/repositories/event.repo.js';
 import { makeEvent } from '../core/events.js';
 import { logger } from '../logger.js';
 import { classifyReply, type ReplyClassification } from './gemini.js';
+import { classifyReplyOpenAI } from './openaiClassify.js';
+
+// ─── provider chain ──────────────────────────────────────────────────────────
+
+export interface ProviderChainDeps {
+  readonly openai: (text: string) => Promise<ReplyClassification>;
+  readonly gemini: (text: string) => Promise<ReplyClassification>;
+  readonly hasOpenAiKey: boolean;
+}
+
+/**
+ * Provider order (amended Dec 2026): OpenAI FIRST — the user's Gemini free
+ * tier 429s most of the time — with Gemini as the automatic second string
+ * when OpenAI exhausts its own retries. No OpenAI key → Gemini alone.
+ * Both providers already retry internally and return a flagged fallback
+ * instead of throwing, so this chain is a simple relay.
+ */
+export async function classifyWithProviders(
+  text: string,
+  overrides?: Partial<ProviderChainDeps>,
+): Promise<ReplyClassification> {
+  const deps: ProviderChainDeps = {
+    openai: (t) => classifyReplyOpenAI(t),
+    gemini: (t) => classifyReply(t),
+    hasOpenAiKey: Boolean(config.OPENAI_API_KEY),
+    ...overrides,
+  };
+
+  if (deps.hasOpenAiKey) {
+    const viaOpenAi = await deps.openai(text);
+    if (!viaOpenAi.fallback) return viaOpenAi;
+    logger.warn('reply classifier: OpenAI exhausted retries — trying Gemini');
+  }
+  return deps.gemini(text);
+}
 
 // ─── injectable deps ─────────────────────────────────────────────────────────
 
@@ -38,7 +74,7 @@ export interface ClassifierDeps {
 
 function defaultDeps(): ClassifierDeps {
   return {
-    classify: (text) => classifyReply(text),
+    classify: (text) => classifyWithProviders(text),
     appendEvent: eventRepo.append,
     updateClassification: contactRepo.updateClassification,
     listRepliedUnclassified: contactRepo.listRepliedUnclassified,

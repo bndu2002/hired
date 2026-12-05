@@ -35,7 +35,7 @@ const MAX_INTENT_CHARS = 120;
  * prompt that produced them.
  */
 export const CLASSIFY_PROMPT_VERSION = 'v1';
-const CLASSIFY_PROMPT = `Classify this reply to a referral outreach message. Return strict JSON:
+export const CLASSIFY_PROMPT = `Classify this reply to a referral outreach message. Return strict JSON:
 { "sentiment": "POSITIVE" | "NEGATIVE", "intent": "<short free-form label>" }
 Example labels: "Agreed to refer", "Declined due to onsite requirement", "Interview scheduled", "Needs more info".
 Reply text:
@@ -43,7 +43,7 @@ Reply text:
 
 // ─── result types ────────────────────────────────────────────────────────────
 
-const ClassificationSchema = z.object({
+export const ClassificationSchema = z.object({
   sentiment: z.enum(['POSITIVE', 'NEGATIVE']),
   intent: z.string().min(1).max(400),
 });
@@ -111,7 +111,7 @@ function extractText(body: unknown): string | null {
 
 /** Strip ```json fences defensively — strict-JSON mode shouldn't emit them,
  *  but a model regression here must not take classification down. */
-function stripFences(text: string): string {
+export function stripFences(text: string): string {
   return text
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
