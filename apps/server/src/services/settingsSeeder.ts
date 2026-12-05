@@ -123,6 +123,13 @@ export const SETTING_KEYS = {
    *  resolves it once via get_my_profile and stores it here. Editable in
    *  Settings if the auto-resolve ever gets it wrong. */
   linkedinSelfDisplayName: 'linkedin.self_display_name',
+  /** Rotation cursors for the poller's per-cycle page-visit budgets (§ 8.9
+   *  live finding: oldest-first + a cap of 3 starves newer contacts when
+   *  more than 3 are pending). Store the last-checked contact id; the next
+   *  cycle resumes after it, wrapping. Not seeded — null means "start at
+   *  the beginning". */
+  linkedinPollAcceptanceCursor: 'linkedin.poll.acceptance_cursor',
+  linkedinPollReplyCursor: 'linkedin.poll.reply_cursor',
 } as const;
 
 // ─── seeder ─────────────────────────────────────────────────────────────────

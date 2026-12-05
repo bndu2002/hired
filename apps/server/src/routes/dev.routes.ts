@@ -73,9 +73,50 @@ devRouter.post('/automation/tick', async (_req, res, next) => {
  */
 devRouter.post('/automation/poll', async (_req, res, next) => {
   try {
-    const result = await linkedinMcpPoller.runPollCycle();
+    // Shares the poller's single-flight guard (8.9 finding #3: concurrent
+    // cycles interleave budgets and mis-report each other's findings).
+    const result = await linkedinMcpPoller.tryRunPollCycle();
+    if (result === null) {
+      res.status(409).json({ error: 'poll_cycle_in_flight' });
+      return;
+    }
     logger.info({ result }, 'dev: manual poll cycle');
     res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/dev/mcp/profile?username=<slug> — raw profile read through the
+ * live MCP session. Drill observability: shows exactly what text the degree
+ * parser sees, so fixture drift gets caught with evidence, not guesses.
+ */
+devRouter.get('/mcp/profile', async (req, res, next) => {
+  try {
+    const username = z.string().min(1).safeParse(req.query['username']);
+    if (!username.success) {
+      res.status(400).json({ error: 'username query param required' });
+      return;
+    }
+    const { getLinkedInMcp } = await import('../services/linkedinMcp.js');
+    const { getSection, parseProfileDegree } = await import(
+      '../core/linkedinMcpParsers.js'
+    );
+    const mcp = getLinkedInMcp();
+    if (!mcp) {
+      res.status(409).json({ error: 'mcp_not_configured' });
+      return;
+    }
+    const profile = await mcp.getPersonProfile(username.data);
+    const text = getSection(profile, 'main_profile');
+    res.json({
+      degreeParsed: text ? parseProfileDegree(text) : null,
+      mainProfileHead: text ? text.split('\n').slice(0, 40) : null,
+      sectionNames: Object.keys(
+        (profile as { sections?: Record<string, string> }).sections ?? {},
+      ),
+    });
   } catch (err) {
     next(err);
   }
