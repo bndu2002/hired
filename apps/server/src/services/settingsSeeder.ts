@@ -118,6 +118,11 @@ export const SETTING_KEYS = {
   linkedinCapsFollowupsPerDay: 'linkedin.caps.followups_per_day',
   linkedinSendWindow: 'linkedin.send_window',
   linkedinFollowupAfterBusinessDays: 'linkedin.followup_after_business_days',
+  /** The account's LinkedIn display name, used to attribute message blocks
+   *  when parsing conversation text (§ 8.5). Seeded empty; the poller
+   *  resolves it once via get_my_profile and stores it here. Editable in
+   *  Settings if the auto-resolve ever gets it wrong. */
+  linkedinSelfDisplayName: 'linkedin.self_display_name',
 } as const;
 
 // ─── seeder ─────────────────────────────────────────────────────────────────
@@ -157,6 +162,9 @@ export async function seedDefaultSettings(): Promise<void> {
     { key: SETTING_KEYS.linkedinCapsFollowupsPerDay, value: '10' },
     { key: SETTING_KEYS.linkedinSendWindow, value: '09:30-19:30' },
     { key: SETTING_KEYS.linkedinFollowupAfterBusinessDays, value: '3' },
+    // Empty on purpose — resolved from the live LinkedIn session by the
+    // poller (get_my_profile), never guessed.
+    { key: SETTING_KEYS.linkedinSelfDisplayName, value: '' },
   ];
 
   let insertedCount = 0;

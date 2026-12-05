@@ -27,6 +27,10 @@ export interface Contact {
   /** Gmail thread id if we've already sent them an email; used by the poller
    *  to correlate inbound email replies back to the right contact. */
   gmailThreadId: string | null;
+  /** LinkedIn messaging thread id once known (D11 § 8.5). Lets the MCP reply
+   *  poller read the conversation directly instead of click-enumerating the
+   *  inbox. Populated by inbox-reference matching (8.5) or send results (8.6). */
+  linkedinThreadId: string | null;
   /** Rendered LinkedIn DM text, populated by the inbound poller when it
    *  auto-drafts after a connection acceptance. Null until the auto-draft
    *  (or a future manual-draft UI) runs. The Queue surface reads this. */
@@ -49,6 +53,7 @@ interface ContactRow {
   gmail_status: string;
   linkedin_status: string;
   gmail_thread_id: string | null;
+  linkedin_thread_id: string | null;
   linkedin_dm_draft: string | null;
   discovered_via: string | null;
   created_at: Date;
@@ -69,6 +74,7 @@ function rowToContact(r: ContactRow): Contact {
     gmailStatus: r.gmail_status as GmailStatus,
     linkedinStatus: r.linkedin_status as LinkedinStatus,
     gmailThreadId: r.gmail_thread_id,
+    linkedinThreadId: r.linkedin_thread_id,
     linkedinDmDraft: r.linkedin_dm_draft,
     discoveredVia: r.discovered_via,
     createdAt: r.created_at.toISOString(),
@@ -347,6 +353,38 @@ export async function updateSelection(
       WHERE id = $1`,
     [contactId, selection.gmail, selection.linkedin],
   );
+}
+
+/**
+ * Store the LinkedIn messaging thread id once discovered (D11 § 8.5). Does
+ * NOT bump last_activity — learning a thread id is bookkeeping, not outreach
+ * activity, and the 30-days-silent DECLINED timer keys off last_activity.
+ */
+export async function updateLinkedinThreadId(
+  contactId: number,
+  threadId: string,
+): Promise<void> {
+  await pool.query(
+    `UPDATE contacts
+        SET linkedin_thread_id = $2
+      WHERE id = $1`,
+    [contactId, threadId],
+  );
+}
+
+/**
+ * Plain contact rows in a given LinkedIn status, oldest first — the D11
+ * poller's work queue (CONNECT_SENT for acceptance checks, DM_SENT for reply
+ * checks). No job JOIN: the poller doesn't render anything.
+ */
+export async function listByLinkedinStatus(
+  status: LinkedinStatus,
+): Promise<Contact[]> {
+  const result = await pool.query<ContactRow>(
+    `SELECT * FROM contacts WHERE linkedin_status = $1 ORDER BY id`,
+    [status],
+  );
+  return result.rows.map(rowToContact);
 }
 
 /**
