@@ -59,7 +59,23 @@ Best, Vandana
 **Open items (ASK Vandana, do not guess):**
 - `gmail.subject_template` — the Gmail subject line. Not provided yet. Needs to be a separate setting with its own placeholder set (same four variables plus whatever else makes sense for a subject). ⚠ do NOT seed a default guess for this.
 
-## 4. Resume handling
+## 4. LinkedIn follow-up template — ACTIVE (confirmed Dec 4, 2026)
+
+Setting key: `linkedin.followup_template`
+
+Used by Phase 8.7: auto-drafted after **3 business days** of silence on a sent DM (`linkedin.followup_after_business_days = 3`, confirmed by Vandana Dec 4, 2026), one follow-up per contact in v1, approval-gated like every message-bearing send (D11).
+
+```
+Hi {{outreachEmployeeName}},
+
+I wanted to follow up on the {{jobTitle}} and see if there's any update. Still very keen on the role.
+```
+
+**Provenance:** derived from Vandana's example message (Dec 4, 2026): *"Hi Aviskha Kalita, I wanted to follow up on the Full Stack Developer - Cloud & Security and see if there's any update. Still very keen on the role."* Variable-ized verbatim — no added sign-off, no `{{companyName}}` (her example had neither).
+
+**Variation note:** Happy Agent varied the follow-up wording per send while keeping the meaning. v1 ships static text (the approval step lets her edit any individual follow-up before send). Optional Gemini paraphrase-per-send is a possible future enhancement — requires her explicit OK before building, since it crosses the "no AI drafting" line from `requirements.md`.
+
+## 5. Resume handling
 
 Deferred. Three paths captured in the Phase 5.3c conversation (resume URL in body / manual LinkedIn attach via paperclip / Gmail MIME attachment in Phase 4.4). Discuss separately before adding any `{{resumeLink}}` variable or `user.resume_url` setting.
 
@@ -72,3 +88,4 @@ Deferred. Three paths captured in the Phase 5.3c conversation (resume URL in bod
 | 2026-10-30 | Initial seeder defaults (my invention, generic). Variables used: firstName/myName. | — (drift, not confirmed) |
 | 2026-11-02 | Drift fix: variable names aligned to spec (outreachEmployeeName/jobLink), seeded defaults rewritten by me. Still my copy, not Vandana's. | — (drift, not confirmed) |
 | 2026-11-03 | **Vandana pasted her actual LinkedIn DM + Gmail body templates. Saved here verbatim. Seeder and DB updated to match.** | ✓ Vandana, phase-5.3c |
+| 2026-12-04 | **Follow-up template added from Vandana's example message; variable-ized faithfully (no additions). Cadence 3 business days confirmed.** | ✓ Vandana, phase-8.0 |

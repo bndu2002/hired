@@ -28,6 +28,7 @@ import { authPublicRouter, authProtectedRouter } from './routes/auth.routes.js';
 import { devRouter } from './routes/dev.routes.js';
 import { discoveryTestRouter } from './routes/discoveryTest.routes.js';
 import { jobsRouter } from './routes/jobs.routes.js';
+import { linkedinAutomationRouter } from './routes/linkedinAutomation.routes.js';
 import { linkedinQueueRouter } from './routes/linkedinQueue.routes.js';
 import { settingsRouter } from './routes/settings.routes.js';
 import {
@@ -36,6 +37,8 @@ import {
   emailVerifierRegistry,
 } from './services/providerRegistry.js';
 import { reconcileMissingDmDrafts } from './services/dmDraftReconciler.js';
+import { automationScheduler } from './services/linkedinAutomation.js';
+import { getLinkedInMcp } from './services/linkedinMcp.js';
 import { seedDefaultSettings } from './services/settingsSeeder.js';
 
 // Register adapters once at module load. Keeping this at module scope (not
@@ -138,6 +141,7 @@ export function createApp(): express.Express {
   app.use('/api/agent', agentRouter);
   app.use('/api/settings', settingsRouter);
   app.use('/api/linkedin-queue', linkedinQueueRouter);
+  app.use('/api/linkedin-automation', linkedinAutomationRouter);
   app.use('/api/activity', activityRouter);
   // Protected OAuth endpoints (list/disconnect) — normal dashboard XHR.
   app.use('/api/auth', authProtectedRouter);
@@ -180,11 +184,28 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     // process is observably alive before background traffic starts. The
     // cron is a no-op when no Gmail accounts are connected yet.
     startInboundPollCron(config.NODE_ENV);
+    // D11 automation scheduler. Starts only when the MCP server path is
+    // configured; even then the kill switch (automation_enabled, seeded
+    // false) gates every action, so starting the loop is always safe.
+    // Action providers register here as Phases 8.4/8.6/8.7 land.
+    if (config.LINKEDIN_MCP_DIR !== undefined) {
+      automationScheduler.start();
+    } else {
+      logger.info(
+        'LINKEDIN_MCP_DIR not set — LinkedIn automation scheduler not started (manual Queue flow only)',
+      );
+    }
   });
 
   const shutdown = (signal: string): void => {
     logger.info({ signal }, 'shutting down');
     stopInboundPollCron();
+    automationScheduler.stop();
+    getLinkedInMcp()
+      ?.close()
+      .catch((err: unknown) => {
+        logger.warn({ err }, 'linkedin-mcp-server shutdown close failed');
+      });
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(1), 5000).unref();
   };

@@ -46,6 +46,28 @@ export async function append(
   return rowToEvent(row);
 }
 
+/**
+ * Count automated actions since a timestamp — the D11 cap accounting query
+ * (tasks.md § 8.3). Only events written by the automation path count
+ * (`payload.via = 'linkedin_mcp'`); manual Queue sends don't eat into the
+ * automation caps.
+ */
+export async function countAutomatedSince(
+  eventTypes: readonly string[],
+  since: Date,
+): Promise<number> {
+  const result = await pool.query<{ count: string }>(
+    `
+    SELECT COUNT(*) AS count FROM events
+    WHERE event_type = ANY($1)
+      AND created_at >= $2
+      AND payload->>'via' = 'linkedin_mcp'
+    `,
+    [eventTypes as string[], since],
+  );
+  return Number(result.rows[0]?.count ?? 0);
+}
+
 /** Read all events for a contact in chronological order. */
 export async function listByContact(contactId: number): Promise<EventRow[]> {
   const result = await pool.query<RawEventRow>(

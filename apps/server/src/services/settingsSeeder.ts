@@ -87,6 +87,17 @@ Thanks so much for considering it!
 
 Best, Vandana`;
 
+/**
+ * LinkedIn follow-up template — derived from Vandana's example message,
+ * confirmed Dec 4 2026 (templates.md § 4 is authoritative, audit trail there).
+ * Rendered by the Phase 8.7 follow-up drafter after
+ * `linkedin.followup_after_business_days` business days of silence on a sent
+ * DM; approval-gated like every message-bearing send (D11).
+ */
+const DEFAULT_LINKEDIN_FOLLOWUP_TEMPLATE = `Hi {{outreachEmployeeName}},
+
+I wanted to follow up on the {{jobTitle}} and see if there's any update. Still very keen on the role.`;
+
 // ─── known keys (export for use elsewhere) ──────────────────────────────────
 
 export const SETTING_KEYS = {
@@ -96,6 +107,17 @@ export const SETTING_KEYS = {
   // Note: gmail.subject_template is NOT in this map yet — Vandana hasn't
   // provided a subject line. Phase 4.4 (Gmail dispatch) will add this and
   // the orchestrator should fail-closed on a missing subject.
+
+  // ─ D11 LinkedIn automation (design.md § 11, tasks.md § 8.1) ─
+  linkedinFollowupTemplate: 'linkedin.followup_template',
+  linkedinAutomationEnabled: 'linkedin.automation_enabled',
+  linkedinAutomationPausedReason: 'linkedin.automation_paused_reason',
+  linkedinCapsConnectsPerDay: 'linkedin.caps.connects_per_day',
+  linkedinCapsConnectsPerWeek: 'linkedin.caps.connects_per_week',
+  linkedinCapsDmsPerDay: 'linkedin.caps.dms_per_day',
+  linkedinCapsFollowupsPerDay: 'linkedin.caps.followups_per_day',
+  linkedinSendWindow: 'linkedin.send_window',
+  linkedinFollowupAfterBusinessDays: 'linkedin.followup_after_business_days',
 } as const;
 
 // ─── seeder ─────────────────────────────────────────────────────────────────
@@ -119,6 +141,22 @@ export async function seedDefaultSettings(): Promise<void> {
       key: SETTING_KEYS.gmailBodyTemplate,
       value: DEFAULT_GMAIL_BODY_TEMPLATE,
     },
+
+    // ─ D11 LinkedIn automation defaults ─
+    // automation_enabled seeds FALSE on purpose: automation never runs until
+    // Vandana flips it on from the dashboard. Safe-off default.
+    {
+      key: SETTING_KEYS.linkedinFollowupTemplate,
+      value: DEFAULT_LINKEDIN_FOLLOWUP_TEMPLATE,
+    },
+    { key: SETTING_KEYS.linkedinAutomationEnabled, value: 'false' },
+    { key: SETTING_KEYS.linkedinAutomationPausedReason, value: '' },
+    { key: SETTING_KEYS.linkedinCapsConnectsPerDay, value: '12' },
+    { key: SETTING_KEYS.linkedinCapsConnectsPerWeek, value: '40' },
+    { key: SETTING_KEYS.linkedinCapsDmsPerDay, value: '10' },
+    { key: SETTING_KEYS.linkedinCapsFollowupsPerDay, value: '10' },
+    { key: SETTING_KEYS.linkedinSendWindow, value: '09:30-19:30' },
+    { key: SETTING_KEYS.linkedinFollowupAfterBusinessDays, value: '3' },
   ];
 
   let insertedCount = 0;

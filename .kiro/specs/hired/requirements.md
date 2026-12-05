@@ -26,6 +26,8 @@ Uplers' **Happy Agent** (`platform.uplers.com/talent/job-agent/...`) is the UX a
 | Email sends to unverified addresses | Zero | Verifier gate in orchestrator |
 | Build cost | $0 | All providers on free tiers at integration time |
 
+> **Amended Dec 2026 (D11):** the "zero scripted LinkedIn traffic" criterion is superseded. New criterion: *no message-bearing LinkedIn send without an explicit per-message approval event, and all automated traffic inside server-enforced caps, send-window and circuit-breaker* (see `design.md § D11`). The owner accepted the ToS/account risk explicitly. Separately, "$0 build cost" was already amended to "~$5/mo OpenAI" during discovery R&D (`design.md § 7`).
+
 ## 4. User stories
 
 Written in first person because v1 has one user.
@@ -95,7 +97,7 @@ A full day of me using the tool should look like: open dashboard (0.5 min) → p
 
 ### Explicitly out of scope (v1)
 
-- Scripted-automated clicking of LinkedIn Connect or DM Send (violates D1)
+- ~~Scripted-automated clicking of LinkedIn Connect or DM Send (violates D1)~~ **Superseded Dec 2026 by D11** — LinkedIn writes are now automated via a local MCP server, approval-gated; see `design.md § D11` and `tasks.md § Phase 8`
 - Dashboard **Jobs browser** page — Happy Agent itself is the catalog browser; our dashboard shows only jobs we've acted on (via My Activity)
 - Batch sync of Happy Agent's job list — we persist only jobs explicitly captured via Alt+H
 - Paste-job-link flow (deferred — would be v2; the extension hotkey covers 95%+ of use)
@@ -122,7 +124,7 @@ A full day of me using the tool should look like: open dashboard (0.5 min) → p
 
 ## 6. Hard constraints
 
-- **D1 (LinkedIn safety).** No scripted clicks on my real LinkedIn account. All Connect sends and DM sends go through a Chrome-extension-mediated assist flow where I personally click. Content scripts may read DOM (to detect sent-state) and write DOM (to pre-fill text), but may not dispatch `click()` on action buttons.
+- **D1 (LinkedIn safety).** No scripted clicks on my real LinkedIn account. All Connect sends and DM sends go through a Chrome-extension-mediated assist flow where I personally click. Content scripts may read DOM (to detect sent-state) and write DOM (to pre-fill text), but may not dispatch `click()` on action buttons. **Amended Dec 2026: superseded by D11** (approval-gated MCP automation with hard guardrails); the assist flow survives as the manual fallback mode. See `design.md § D11`.
 - **D2 (Verified-only email).** No Gmail send to an address that didn't come back `VALID` from the verifier. Unverifiable contacts fall back to the LinkedIn branch; if LinkedIn isn't selected for them, they're dropped.
 - **D3 (Append-only events).** No `UPDATE` or `DELETE` on the `events` table, ever. Status columns on `contacts` are caches, recomputable from `events`.
 - **D6 (Daily cap).** 4 jobs/day enforced server-side; the 5th call to `/api/agent/run` returns a graceful 429-equivalent with a "resumes tomorrow" message. Contacts-per-job ceiling is 8, user-selectable down to 1.

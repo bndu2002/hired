@@ -17,6 +17,7 @@
   "dependencies": {
     "@google/generative-ai": "^0.21.0",
     "@hired/types": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "dotenv": "^16.4.5",
     "express": "^4.21.1",
     "googleapis": "^144.0.0",
@@ -31,9 +32,9 @@
     "@types/node": "^22.9.0",
     "@types/node-cron": "^3.0.11",
     "@types/pg": "^8.11.10",
+    "@types/supertest": "^6.0.2",
     "nock": "^13.5.6",
     "supertest": "^7.0.0",
-    "@types/supertest": "^6.0.2",
     "tsx": "^4.19.2",
     "vitest": "^2.1.5"
   }

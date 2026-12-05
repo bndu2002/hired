@@ -80,6 +80,15 @@ const EnvSchema = z.object({
     (v) => (v === '' ? undefined : v),
     z.string().min(1).optional(),
   ),
+
+  // LinkedIn MCP server checkout directory (D11). Optional: when missing,
+  // every LinkedIn automation feature no-ops and the manual Queue flow is
+  // the only write path. The server is spawned as
+  //   uv run --directory <LINKEDIN_MCP_DIR> -m linkedin_mcp_server
+  LINKEDIN_MCP_DIR: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.string().min(1).optional(),
+  ),
 });
 
 export type Config = z.infer<typeof EnvSchema>;

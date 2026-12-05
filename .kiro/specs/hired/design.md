@@ -72,6 +72,7 @@ Three processes talk to one local server. The server owns all state (Postgres) a
 The decisions below drove the whole design. They're referenced by number across the codebase (e.g., `// D1`).
 
 - **D1 — LinkedIn safety: assist mode only.** No scripted `click()` on LinkedIn action buttons. Content scripts may read DOM (detect sent-state) and write DOM (pre-fill text), but all Connect and DM sends require a human mouse click or `Alt+Enter` registered as a `KeyboardEvent` on my key. Rationale: LinkedIn's bot detection keys on input-event signature and traffic texture, not volume; even careful automation gets the real account flagged.
+  **Amended Dec 2026 — superseded by D11 for the write path.** The owner explicitly chose full automation via a local LinkedIn MCP server after reviewing the risk (see D11 for the model and guardrails). The Phase 5 human Queue flow is retained as the manual fallback mode whenever automation is paused.
 - **D2 — Email: verified-only sends.** Gmail dispatch is gated on `EmailVerifier` returning `valid`. `accept_all` and `unknown` fall back to LinkedIn branch; `invalid` is dropped. Protects personal Gmail sender reputation.
 - **D3 — Append-only `events` as source of truth.** All state changes write a row. `contacts.*_status` are derived caches, recomputable with `SELECT ... ORDER BY created_at`. Dual-write pattern: `recordEvent()` writes event + updates status in one transaction. No `UPDATE events` ever.
 - **D4 — Discovery / finder / verifier are pluggable.** Three interfaces, N adapters each, ordered fallback chain. Rotate providers as free tiers deplete without touching orchestrator.
@@ -81,6 +82,15 @@ The decisions below drove the whole design. They're referenced by number across 
 - **D8 — Monorepo (pnpm workspaces).** Three apps + one shared-types package. Shared types are the single biggest correctness win and worth the small tooling overhead.
 - **D9 — Chrome extension stealth model.** The content script injects no DOM into Happy Agent until the user explicitly presses `Alt+H`. All visual feedback (toasts) renders inside a *closed* Shadow DOM (`attachShadow({ mode: 'closed' })`), so Happy's JS cannot `querySelector` into it. Why: (a) nothing for Happy to passively detect — no classes, no attributes, no event handlers on their DOM; (b) screensharing / screenshots / shoulder-surfing show no trace of the tool. Trade-off: no visually discoverable button; the hotkey has to be memorable. Changed from v1 draft: an always-visible "Run via Hired" button was replaced with the hotkey model after a direct conversation on fingerprinting risk.
 - **D10 — On-demand capture, not batch sync.** Jobs enter our Postgres one at a time, at the moment the user Alt+H's the focused Happy detail. The dashboard has no Jobs browser. Why: Happy's catalog is 1k+ entries refreshing continuously; replicating it would duplicate data we don't need and compete with Happy at its strongest feature. Our value is the orchestration *around* jobs the user chose, not catalog curation. Trade-off: no "jobs I bookmarked but haven't run" view in our dashboard — use Happy's bookmark for that. Changed from v1 draft: a dashboard Jobs browser modeled on Happy's two-pane layout was dropped.
+- **D11 — LinkedIn full automation via local MCP server, approval-gated (Dec 2026; amends D1).** All LinkedIn writes — bare connects, DMs, follow-ups — execute programmatically through `stickerdaniel/linkedin-mcp-server` (local checkout at `C:/Users/Vandana Sharma/linkedin-mcp-server`, v4.29+, spawned via `uv run`), which drives a **dedicated real-browser Chrome session** logged into the owner's account. Human control moves from per-click to **per-message approval**: no message-bearing send (DM, reply, follow-up) executes without an explicit approval event in `events`; bare connects (no message content, per Flow B) are approved in bulk by the Run modal's Send. The user never leaves the Hired dashboard.
+  Server-enforced guardrails (all of these are build requirements, not suggestions):
+  - **Caps**: daily + weekly action caps (defaults: 12 connects/day, 40 connects/week, 10 DMs/day, 10 follow-ups/day), enforced in the scheduler, configurable in `app_settings`.
+  - **Human-hours window + jitter**: sends only inside a configurable window (default 09:30–19:30 IST), randomized 3–12 min gaps, strictly one action at a time.
+  - **Circuit breaker**: any captcha / checkpoint / login challenge / `send_failed` / `outcome_unknown` from the MCP server pauses ALL automation and surfaces a dashboard alert. `outcome_unknown` carries `retry_safe: false` — never retried without a fresh profile/state read first.
+  - **Kill switch**: `linkedin.automation_enabled` setting checked before every single action; a dashboard toggle flips it.
+  - **Audit**: every automated action writes an event with `{ via: 'linkedin_mcp' }` payload — D3 append-only log stays the source of truth.
+  - **Slow, browsing-like polling**: acceptance/inbox checks every 30–60 min with jitter, not a tight loop.
+  Acceptance + reply detection move to MCP polling (inbox + profile reads) as the primary path, with the Gmail-notification path retained as a secondary signal. **Accepted risk, recorded:** automated access violates LinkedIn's User Agreement and can lead to account restriction or ban; the server's own README says so. The owner chose this explicitly (Dec 2026 conversation) with the guardrails above as mitigation.
 
 ---
 
@@ -415,6 +425,17 @@ marked_as_interview        { note? }
 run_completed              { }
 ```
 
+**Added Dec 2026 (D11 — approval-gated automation):**
+
+```
+linkedin_dm_approved       { approvedText }            -- human approval; text as approved (may be edited)
+followup_drafted           { renderedBody, dueAt }
+followup_approved          { approvedText }
+followup_sent              { via }
+```
+
+Automated variants of existing events carry `via: 'linkedin_mcp'` in their payload (e.g. `linkedin_connect_sent { via }`, `linkedin_dm_sent { via }`, `linkedin_acceptance_detected { via: 'mcp_profile_check' | 'mcp_inbox' | 'gmail_notification' }`). Automation pause state is NOT an event (events require a `contact_id`); it lives in `app_settings` (`linkedin.automation_paused_reason`).
+
 ---
 
 ## 6. Status state machines
@@ -450,6 +471,18 @@ DM_SENT          ──[reply_received channel=linkedin]──> REPLIED
 
 - New terminal status `SKIPPED` added to `LinkedinStatus` for the Queue UI's Skip CTA. Distinct from `DECLINED` on purpose: DECLINED connotes "they declined us" or "no response in N days"; SKIPPED connotes "I (the user) decided not to send". Both are terminal; the event-log payload (`queue_skipped { kind: 'dm' }` vs. `30_days_silent`) carries the full reason for replay.
 - Transition `DM_DRAFTED → SKIPPED` on `queue_skipped { kind: 'dm' }`. The payload's `kind: 'connect'` discriminator is reserved for a future Connect-tab Skip CTA; v1 doesn't wire it (state machine passes through as a no-op).
+
+**Changed from spec (as-built, Dec 2026 — D11 approval-gated automation):**
+
+- New status `DM_APPROVED` between draft and send. The human approval is the gate; the scheduler performs the send:
+  ```
+  DM_DRAFTED   ──[linkedin_dm_approved]──> DM_APPROVED
+  DM_APPROVED  ──[linkedin_dm_sent {via:'linkedin_mcp'}]──> DM_SENT
+  DM_APPROVED  ──[queue_skipped kind=dm]──> SKIPPED        (un-approve / cancel before send)
+  ```
+  The direct `DM_DRAFTED → DM_SENT` transition is kept for the manual fallback mode (user sent it themselves on LinkedIn via the Queue flow).
+- `CONNECT_DRAFTED → CONNECT_SENT` is now normally machine-driven (scheduler → MCP `connect_with_person`), same transition, `via` in the payload distinguishes.
+- Follow-ups are tracked as events only (`followup_drafted/approved/sent`) on contacts in `DM_SENT`; no new status — `DM_SENT` remains current until `REPLIED`.
 
 A transition that's not in the table throws — this catches bugs where we try to update status in the wrong order (e.g., `SENT → QUEUED` would be nonsense).
 
@@ -692,6 +725,19 @@ Acceptance detection goes through Gmail (§10), not through LinkedIn.
 
 - **Acceptance tolerated from `CONNECT_DRAFTED`, not just `CONNECT_SENT`.** The spec's state machine (§ 6) draws `CONNECT_SENT → CONNECTED` on acceptance. In practice, Vandana sends the connect on LinkedIn and the "Mark connect sent" dashboard click is a separate manual step that's easy to miss. If LinkedIn's acceptance email arrives while the contact is still at `CONNECT_DRAFTED`, we KNOW the connect was sent (nothing else explains the acceptance), so refusing the transition would strand real data. State machine now accepts the event from `{CONNECT_DRAFTED, CONNECT_SENT}`. The poller's `handleLinkedInNotification` synthesizes a `linkedin_connect_sent` event alongside the acceptance when the current status is `CONNECT_DRAFTED`, so the append-only event log keeps reading `drafted → sent (synthetic or natural) → accepted → dm_drafted`.
 - **DM auto-draft is now driven by a reconciliation loop, not just the inline side effect.** The spec implied the auto-draft was a single-step side effect of acceptance detection. In practice, if the process dies between persisting the acceptance event and running the inline auto-draft, the contact gets stranded in `CONNECTED` without a stored draft and the idempotent-skip rule never retries. `services/dmDraftReconciler.ts::reconcileMissingDmDrafts()` queries `contacts WHERE linkedin_status = 'CONNECTED' AND linkedin_dm_draft IS NULL` and runs the shared `dmDraftRenderer.autoDraftDmForContact()` on each. It's called at server boot (right after settings seeding, before the inbound-poll cron starts) and at the top of every inbound-poll tick. The live acceptance path still runs the renderer inline for the happy case; the reconciler is the safety net.
+
+**Changed from spec (Dec 2026 — D11, full automation):**
+
+This section's assist-mode model is now the FALLBACK, not the primary path. The primary path:
+
+1. **Writes go through the MCP server.** The Node server embeds an MCP **client** (official `@modelcontextprotocol/sdk`, stdio transport) that spawns the local `linkedin-mcp-server` process (`uv run --directory C:/Users/Vandana Sharma/linkedin-mcp-server -m linkedin_mcp_server`). Tool surface used: `connect_with_person`, `send_message`, `reply_to_conversation`, `get_person_profile`, `get_company_employees`, `search_people`, `get_inbox`, `get_conversation`. All responses Zod-validated at the boundary (coding-standards rule).
+2. **A send scheduler** (`services/linkedinAutomation.ts`) owns pacing: pulls due actions (connects in `CONNECT_DRAFTED`, DMs in `DM_APPROVED`, approved follow-ups), executes them sequentially inside the human-hours window with jitter, under the D11 caps, checking the kill switch before each action. Read-back verification after each send (the MCP tool re-reads the profile/thread state).
+3. **Detection polling** replaces the Gmail-only path: a slow poll (30–60 min, jittered) checks pending connects for acceptance (profile re-read) and the inbox for new replies (`get_inbox` + `get_conversation`), writing `linkedin_acceptance_detected` / `reply_received` events with full thread context. The Gmail notification poll stays as a secondary signal — both paths funnel into the same state machine, which already tolerates either arriving first.
+4. **Approvals surface in the dashboard.** The LinkedIn Queue page evolves into an Approvals view: DM and follow-up drafts wait there; Approve (optionally after inline edit) writes `linkedin_dm_approved` / `followup_approved` with the exact approved text; the scheduler takes it from there. The user acts only in the Hired web app.
+5. **Session hygiene**: the MCP server runs against a dedicated Chrome profile (not the user's daily browser profile). Known caveat: LinkedIn occasionally invalidates other sessions when a new one authenticates.
+6. **Extension role shrinks**: `content/linkedin.ts` queue-assist remains only for the manual fallback mode (automation paused). The Uplers Alt+H capture flow is untouched.
+
+New settings keys (seeded): `linkedin.automation_enabled`, `linkedin.automation_paused_reason`, `linkedin.caps.connects_per_day`, `linkedin.caps.connects_per_week`, `linkedin.caps.dms_per_day`, `linkedin.caps.followups_per_day`, `linkedin.send_window` (e.g. `09:30-19:30`), `linkedin.followup_after_business_days` (default 3).
 
 ---
 
