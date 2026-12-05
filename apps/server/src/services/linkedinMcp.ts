@@ -339,6 +339,8 @@ export class LinkedInMcp {
   private connecting: Promise<McpConnection> | null = null;
   private consecutiveFailures = 0;
   private nextAttemptAtMs = 0;
+  /** Serialization queue — see `call()`. */
+  private pending: Promise<unknown> = Promise.resolve();
   private readonly factory: McpConnectionFactory;
   private readonly now: () => number;
 
@@ -393,19 +395,33 @@ export class LinkedInMcp {
     this.nextAttemptAtMs = this.now() + delay;
   }
 
-  private async call(toolName: string, args: Record<string, unknown>): Promise<unknown> {
-    const conn = await this.ensureConnected();
-    try {
-      const raw = await conn.callTool(toolName, args);
-      return unwrapToolResult(toolName, raw);
-    } catch (err) {
-      if (!(err instanceof LinkedInMcpToolError)) {
-        // Transport-level failure (process died, pipe broke): reset so the
-        // next call restarts the server. Tool-level errors keep the session.
-        this.handleTransportFailure();
+  /**
+   * All tool calls are SERIALIZED through a promise chain: the server drives
+   * ONE real Chrome session, and two concurrent tool calls would interleave
+   * page navigations. The scheduler (§ 8.3) and the detection poller (§ 8.5)
+   * both go through this client, so the mutual exclusion lives here rather
+   * than being each caller's problem.
+   */
+  private call(toolName: string, args: Record<string, unknown>): Promise<unknown> {
+    const run = async (): Promise<unknown> => {
+      const conn = await this.ensureConnected();
+      try {
+        const raw = await conn.callTool(toolName, args);
+        return unwrapToolResult(toolName, raw);
+      } catch (err) {
+        if (!(err instanceof LinkedInMcpToolError)) {
+          // Transport-level failure (process died, pipe broke): reset so the
+          // next call restarts the server. Tool-level errors keep the session.
+          this.handleTransportFailure();
+        }
+        throw err;
       }
-      throw err;
-    }
+    };
+    // Chain regardless of the previous call's fate; park a catch on the
+    // stored tail so an unhandled-rejection warning never fires for it.
+    const result = this.pending.then(run, run);
+    this.pending = result.catch(() => undefined);
+    return result;
   }
 
   // ── typed tool wrappers ──
@@ -444,6 +460,11 @@ export class LinkedInMcp {
     return LooseObjectSchema.parse(
       await this.call('get_person_profile', { linkedin_username: linkedinUsername }),
     );
+  }
+
+  /** Read the authenticated account's own profile (display-name resolution). */
+  async getMyProfile(): Promise<LooseObject> {
+    return LooseObjectSchema.parse(await this.call('get_my_profile', {}));
   }
 
   /** List recent inbox conversations (raw text sections + references). */

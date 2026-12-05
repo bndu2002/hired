@@ -40,6 +40,7 @@ import { createConnectActionProvider } from './services/connectAutomation.js';
 import { reconcileMissingDmDrafts } from './services/dmDraftReconciler.js';
 import { automationScheduler } from './services/linkedinAutomation.js';
 import { getLinkedInMcp } from './services/linkedinMcp.js';
+import { linkedinMcpPoller } from './services/linkedinMcpPoller.js';
 import { seedDefaultSettings } from './services/settingsSeeder.js';
 
 // Register adapters once at module load. Keeping this at module scope (not
@@ -193,6 +194,9 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     if (config.LINKEDIN_MCP_DIR !== undefined) {
       automationScheduler.registerProvider(createConnectActionProvider());
       automationScheduler.start();
+      // Detection poller (§ 8.5): acceptance + reply polling through the
+      // same MCP client (tool calls are serialized inside the client).
+      linkedinMcpPoller.start();
     } else {
       logger.info(
         'LINKEDIN_MCP_DIR not set — LinkedIn automation scheduler not started (manual Queue flow only)',
@@ -204,6 +208,7 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     logger.info({ signal }, 'shutting down');
     stopInboundPollCron();
     automationScheduler.stop();
+    linkedinMcpPoller.stop();
     getLinkedInMcp()
       ?.close()
       .catch((err: unknown) => {

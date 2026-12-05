@@ -604,9 +604,10 @@ Not blocking the 6-day interview target. Order these by whatever's biting hardes
 
 ### 8.5 Acceptance + reply polling via MCP
 
-- [ ] Poll loop (30–60 min jitter, inside window): for contacts in `CONNECT_SENT`, re-read profile → acceptance → existing auto-DM-draft path fires (dmDraftRenderer + reconciler untouched)
-- [ ] Inbox poll: `get_inbox` → match conversations to contacts by profile URL/name → `get_conversation` → new inbound messages become `reply_received { channel:'linkedin', via:'mcp_inbox', snippet }` events; store thread snapshot in the event payload for the Responses tab
-- [ ] Gmail notification path stays on as secondary (no changes); dedupe: acceptance already detected → second signal is a no-op (state machine tolerance already shipped in 5.3c)
+- [x] Poll loop (30–60 min jitter, inside window): for contacts in `CONNECT_SENT`, re-read profile → acceptance → existing auto-DM-draft path fires (dmDraftRenderer + reconciler untouched)
+- [x] Inbox poll: `get_inbox` → match conversations to contacts by profile URL/name → `get_conversation` → new inbound messages become `reply_received { channel:'linkedin', via:'mcp_inbox', snippet }` events; store thread snapshot in the event payload for the Responses tab
+- [x] Gmail notification path stays on as secondary (no changes); dedupe: acceptance already detected → second signal is a no-op (state machine tolerance already shipped in 5.3c)
+- Implementation notes (as built, Dec 2026): acceptance = `get_person_profile` main-text degree parse (en-US "· 1st" badge; MCP server pins its browser locale). Replies read conversations BY THREAD ID (new `contacts.linkedin_thread_id`, migration 0006) — resolved once per contact by matching `get_inbox`'s click-derived references to contact names; 8.6's send path will store it directly from send_message results. Message attribution needs the account's display name: resolved once via `get_my_profile` into `linkedin.self_display_name` (seeded empty, never guessed; reply pass skips while unresolved). Parsers in `core/linkedinMcpParsers.ts` are fixture-tested with SYNTHETIC en-US fixtures — § 8.9's live drill must validate them against real captures. All MCP tool calls now serialize through one queue in the client (one Chrome session; scheduler + poller can't interleave navigations). Checkpoint-class poll failures trip the shared breaker.
 
 **Tests:** integration with fixture inbox/conversation payloads — acceptance flips + DM drafts; replies recorded once across both signals.
 

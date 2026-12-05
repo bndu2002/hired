@@ -89,6 +89,14 @@ export interface EventPayloads {
   reply_received: {
     channel: 'gmail' | 'linkedin';
     snippet: string;
+    /** 'mcp_inbox' when the D11 LinkedIn MCP poller detected it; absent for
+     *  the Gmail-notification path. */
+    via?: string;
+    /** LinkedIn messaging thread id the reply was read from. */
+    threadId?: string;
+    /** Cleaned full-thread text at detection time — the Responses tab's
+     *  expandable conversation view reads this (design.md § 11). */
+    threadSnapshot?: string;
   };
   reply_classified: {
     sentiment: 'POSITIVE' | 'NEGATIVE';
