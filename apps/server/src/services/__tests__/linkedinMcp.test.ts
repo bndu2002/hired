@@ -14,6 +14,7 @@ import {
   LinkedInMcp,
   LinkedInMcpToolError,
   LinkedInMcpUnavailableError,
+  MessageResultSchema,
   unwrapToolResult,
   type ConnectResult,
   type McpConnection,
@@ -133,6 +134,29 @@ describe('classifyMessageResult', () => {
     });
 
     expect(reason).toMatch(/Click Send to send/);
+  });
+
+  it('parses a REAL send_message result verbatim (8.9 drill regression)', () => {
+    // The exact shape the server's contracts.message_action_result builds —
+    // recipient_selected is a BOOLEAN. The original schema typed it as a
+    // string, so Zod rejected a genuinely-successful send result and the
+    // completed send was misclassified as retriable (double-send hazard,
+    // caught live on contact 124).
+    const realPayload = {
+      url: 'https://www.linkedin.com/messaging/thread/2-abc==/',
+      status: 'sent',
+      message: 'Message sent and verified in the thread.',
+      recipient_selected: true,
+      sent: true,
+      retry_safe: false,
+      thread_id: '2-abc==',
+    };
+
+    const parsed = MessageResultSchema.parse(realPayload);
+
+    expect(parsed.sent).toBe(true);
+    expect(parsed.thread_id).toBe('2-abc==');
+    expect(classifyMessageResult(parsed).outcome).toBe('ok');
   });
 });
 

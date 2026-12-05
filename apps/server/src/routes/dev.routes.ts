@@ -122,6 +122,39 @@ devRouter.get('/mcp/profile', async (req, res, next) => {
   }
 });
 
+/**
+ * GET /api/dev/mcp/conversation?username=<slug> — raw conversation text
+ * through the live MCP session. Drill observability: lets us verify
+ * Chrome-side truth (did a send actually land in the thread?) before any
+ * retry decision. Side effect: resolving by username click-visits matching
+ * inbox rows, which can mark the thread read.
+ */
+devRouter.get('/mcp/conversation', async (req, res, next) => {
+  try {
+    const username = z.string().min(1).safeParse(req.query['username']);
+    if (!username.success) {
+      res.status(400).json({ error: 'username query param required' });
+      return;
+    }
+    const { getLinkedInMcp } = await import('../services/linkedinMcp.js');
+    const { getSection } = await import('../core/linkedinMcpParsers.js');
+    const mcp = getLinkedInMcp();
+    if (!mcp) {
+      res.status(409).json({ error: 'mcp_not_configured' });
+      return;
+    }
+    const conv = await mcp.getConversation({ linkedinUsername: username.data });
+    const text = getSection(conv, 'conversation');
+    res.json({
+      url: (conv as { url?: string }).url ?? null,
+      conversationLines: text ? text.split('\n') : null,
+      references: (conv as { references?: unknown }).references ?? null,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 const drillSeedSchema = z.object({
   /** The alt account's profile URL — the drill's target. */
   linkedinUrl: z.string().url(),
