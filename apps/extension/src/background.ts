@@ -13,8 +13,21 @@
 
 import type { RunViaHiredPayload } from '@hired/types';
 
-const HAPPY_HOST = 'platform.uplers.com';
+// Happy Agent moved from platform.uplers.com to its own domain (observed
+// Dec 2026). Both stay listed so the extension keeps working if they ever
+// serve from either again.
+const HAPPY_HOSTS = ['platform.uplers.com', 'happpyagent.ai'] as const;
 const SERVER_BASE = 'http://127.0.0.1:4000';
+
+function isHappyTab(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    const host = new URL(url).hostname;
+    return HAPPY_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
 
 // eslint-disable-next-line no-console
 console.log('[hired] background service worker loaded');
@@ -25,7 +38,7 @@ chrome.commands.onCommand.addListener(async (command) => {
   if (command !== 'run-via-hired') return;
 
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.id || !tab.url?.includes(HAPPY_HOST)) {
+  if (!tab?.id || !isHappyTab(tab.url)) {
     // Silent on non-Happy tabs — don't leak that an extension is installed.
     return;
   }
