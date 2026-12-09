@@ -18,7 +18,11 @@ import type {
   DiscoveredContactView,
   SendResponse,
 } from '../../shared/api/agent.js';
-import { useDiscover, useSend } from '../../shared/api/agent.js';
+import {
+  asCompanyAlreadyRun,
+  useDiscover,
+  useSend,
+} from '../../shared/api/agent.js';
 import { ApiError } from '../../shared/api/client.js';
 import { Button } from '../../shared/components/Button.js';
 import { useToast } from '../../shared/components/Toast.js';
@@ -163,7 +167,50 @@ export function RunPage() {
       </section>
 
       {/* ── Error state ────────────────────────────────────────────────── */}
-      {discover.isError && <DiscoverErrorAlert error={discover.error} />}
+      {discover.isError &&
+        (() => {
+          const guard = asCompanyAlreadyRun(discover.error);
+          if (guard) {
+            return (
+              <div className="mb-6 rounded-lg border border-amber-300 bg-amber-50 p-4">
+                <div className="text-sm font-semibold text-amber-900">
+                  You already ran the agent at {guard.companyName}
+                </div>
+                <p className="mt-1 text-sm text-amber-800">
+                  {guard.priorRun.contactedCount}{' '}
+                  {guard.priorRun.contactedCount === 1 ? 'person was' : 'people were'}{' '}
+                  contacted for "{guard.priorRun.jobTitle}" on{' '}
+                  {new Date(guard.priorRun.lastRunAt).toLocaleDateString(undefined, {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric',
+                  })}
+                  . Running again risks double-contacting the same company and
+                  spends another run + discovery credits.
+                </p>
+                <div className="mt-3 flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={discover.isPending}
+                    onClick={() =>
+                      discover.mutate({ jobId, channels, force: true })
+                    }
+                  >
+                    Run anyway
+                  </Button>
+                  <Link
+                    to="/"
+                    className="text-xs text-amber-800 underline-offset-2 hover:underline"
+                  >
+                    Back to dashboard
+                  </Link>
+                </div>
+              </div>
+            );
+          }
+          return <DiscoverErrorAlert error={discover.error} />;
+        })()}
 
       {/* ── Results ────────────────────────────────────────────────────── */}
       {discover.isSuccess && (

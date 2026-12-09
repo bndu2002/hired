@@ -301,7 +301,21 @@ export function createStdioConnectionFactory(mcpDir: string): McpConnectionFacto
 
     const transport = new StdioClientTransport({
       command: 'uv',
-      args: ['run', '--directory', mcpDir, '-m', 'linkedin_mcp_server'],
+      // --no-auto-import (batch feedback #5, Dec 2026): by default the MCP
+      // server IMPORTS the LinkedIn session from the user's own signed-in
+      // Chrome on first auth. Two browser fingerprints sharing one cookie
+      // made LinkedIn invalidate sessions repeatedly — login walls in BOTH
+      // browsers, breaker trips all day. The automation must only ever use
+      // its own dedicated session (created once via `uv run --directory
+      // <dir> -m linkedin_mcp_server --login`), never cannibalize Chrome's.
+      args: [
+        'run',
+        '--directory',
+        mcpDir,
+        '-m',
+        'linkedin_mcp_server',
+        '--no-auto-import',
+      ],
       // Inherit env (uv + Chrome need PATH, APPDATA etc. on Windows).
     });
     const client = new Client({ name: 'hired-server', version: '1.0.0' });

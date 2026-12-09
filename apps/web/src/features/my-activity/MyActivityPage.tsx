@@ -72,6 +72,11 @@ export function MyActivityPage() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [sentimentFilter, setSentimentFilter] = useState<SentimentFilter>('all');
+  // Batch feedback #3: My Activity is an OUTREACH view — jobs where nothing
+  // was ever sent (discovery-only runs) are hidden unless asked for.
+  const [showNoOutreach, setShowNoOutreach] = useState(false);
+  // Batch feedback #4: client-side pagination for the All Activity table.
+  const [page, setPage] = useState(0);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [pinned, setPinned] = useState<ReadonlySet<string>>(new Set());
 
@@ -110,6 +115,16 @@ export function MyActivityPage() {
       // (pending candidates + secured) — no pre-filter here; search/status
       // still apply.
 
+      // Outreach-only view (batch feedback #3): a job earns its row by
+      // having at least one contact the user actually selected for a
+      // channel. Discovery-only runs hide behind the toggle.
+      if (!showNoOutreach && activeTab === 'all') {
+        const hasOutreach = job.contacts.some(
+          (c) => c.selectedForGmail || c.selectedForLinkedin,
+        );
+        if (!hasOutreach) return false;
+      }
+
       // Status filter (independent of tab).
       if (statusFilter !== 'all') {
         const want: RunStatus =
@@ -129,7 +144,17 @@ export function MyActivityPage() {
 
       return true;
     });
-  }, [activity.data, search, statusFilter, activeTab]);
+  }, [activity.data, search, statusFilter, activeTab, showNoOutreach]);
+
+  // Pagination applies to the All Activity table only; Responses and the
+  // Interview Board render their (shorter, pre-filtered) lists whole.
+  const PAGE_SIZE = 10;
+  const pageCount = Math.max(1, Math.ceil(filteredJobs.length / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount - 1);
+  const pagedJobs = filteredJobs.slice(
+    safePage * PAGE_SIZE,
+    safePage * PAGE_SIZE + PAGE_SIZE,
+  );
 
   return (
     <div className="mx-auto max-w-6xl px-6 py-8">
@@ -208,13 +233,60 @@ export function MyActivityPage() {
       ) : activeTab === 'interviews' ? (
         <InterviewBoard jobs={filteredJobs} />
       ) : (
-        <ActivityTable
-          jobs={filteredJobs}
-          expanded={expanded}
-          pinned={pinned}
-          onToggleExpand={toggleExpanded}
-          onTogglePin={togglePinned}
-        />
+        <>
+          <div className="mb-3 flex items-center justify-end">
+            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-500">
+              <input
+                type="checkbox"
+                checked={showNoOutreach}
+                onChange={(e) => {
+                  setShowNoOutreach(e.target.checked);
+                  setPage(0);
+                }}
+                className="h-3.5 w-3.5 rounded border-slate-300"
+              />
+              Include runs with no outreach
+            </label>
+          </div>
+          <ActivityTable
+            jobs={pagedJobs}
+            startIndex={safePage * PAGE_SIZE}
+            expanded={expanded}
+            pinned={pinned}
+            onToggleExpand={toggleExpanded}
+            onTogglePin={togglePinned}
+          />
+          {pageCount > 1 && (
+            <div className="mt-3 flex items-center justify-between text-xs text-slate-500">
+              <span>
+                Showing {safePage * PAGE_SIZE + 1}–
+                {Math.min((safePage + 1) * PAGE_SIZE, filteredJobs.length)} of{' '}
+                {filteredJobs.length} jobs
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safePage === 0}
+                  onClick={() => setPage(safePage - 1)}
+                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 disabled:opacity-40"
+                >
+                  Previous
+                </button>
+                <span className="px-1 tabular-nums">
+                  {safePage + 1} / {pageCount}
+                </span>
+                <button
+                  type="button"
+                  disabled={safePage >= pageCount - 1}
+                  onClick={() => setPage(safePage + 1)}
+                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );
@@ -349,6 +421,8 @@ function FilterField({
 
 interface ActivityTableProps {
   readonly jobs: readonly ActivityJob[];
+  /** Global index of the first row (pagination keeps numbering stable). */
+  readonly startIndex: number;
   readonly expanded: ReadonlySet<string>;
   readonly pinned: ReadonlySet<string>;
   readonly onToggleExpand: (jobKey: string) => void;
@@ -357,6 +431,7 @@ interface ActivityTableProps {
 
 function ActivityTable({
   jobs,
+  startIndex,
   expanded,
   pinned,
   onToggleExpand,
@@ -369,28 +444,43 @@ function ActivityTable({
         <div>Run By</div>
         <div>Company</div>
         <div>Role</div>
-        <div>Status</div>
+        <div
+          title="Status of the agent RUN (discovery + dispatch). COMPLETED = the run finished its work; it says nothing about whether anyone replied — that's what Responses is for."
+          className="cursor-help underline decoration-dotted underline-offset-2"
+        >
+          Status
+        </div>
         <div className="text-right">Last Activity</div>
       </div>
       <ul>
         {jobs.map((job, index) => {
           const isExpanded = expanded.has(job.jobKey);
+          // Batch feedback #2: the expanded list shows the people you
+          // actually reached out to; discovered-but-unselected contacts
+          // collapse into a one-line count.
+          const contacted = job.contacts.filter(
+            (c) => c.selectedForGmail || c.selectedForLinkedin,
+          );
+          const uncontactedCount = job.contacts.length - contacted.length;
           return (
             <li key={job.jobKey} className="border-b border-slate-100 last:border-b-0">
               <JobRow
-                number={index + 1}
+                number={startIndex + index + 1}
                 job={job}
                 isExpanded={isExpanded}
                 onToggleExpand={() => onToggleExpand(job.jobKey)}
               />
               {isExpanded && (
                 <ul className="bg-slate-50/60">
-                  {job.contacts.length === 0 ? (
+                  {contacted.length === 0 ? (
                     <li className="px-6 py-4 text-xs text-slate-500">
-                      No contacts recorded for this job yet.
+                      No outreach for this job —{' '}
+                      {job.contacts.length === 0
+                        ? 'no contacts recorded.'
+                        : `${job.contacts.length} contact${job.contacts.length === 1 ? ' was' : 's were'} discovered but none selected.`}
                     </li>
                   ) : (
-                    job.contacts.map((contact, i) => (
+                    contacted.map((contact, i) => (
                       <ContactRowAndPins
                         key={contact.contactId}
                         number={i + 1}
@@ -399,6 +489,13 @@ function ActivityTable({
                         onTogglePin={onTogglePin}
                       />
                     ))
+                  )}
+                  {contacted.length > 0 && uncontactedCount > 0 && (
+                    <li className="border-t border-slate-100 px-6 py-2 text-[11px] text-slate-400">
+                      +{uncontactedCount} more{' '}
+                      {uncontactedCount === 1 ? 'contact was' : 'contacts were'}{' '}
+                      discovered but not selected for outreach.
+                    </li>
                   )}
                 </ul>
               )}
