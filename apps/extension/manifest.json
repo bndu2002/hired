@@ -13,7 +13,11 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://platform.uplers.com/*"],
+      "matches": [
+        "https://platform.uplers.com/*",
+        "https://happpyagent.ai/*",
+        "https://*.happpyagent.ai/*"
+      ],
       "js": ["src/content/uplers.ts"],
       "run_at": "document_idle"
     }
@@ -21,6 +25,8 @@
   "permissions": ["storage", "scripting", "activeTab"],
   "host_permissions": [
     "https://platform.uplers.com/*",
+    "https://happpyagent.ai/*",
+    "https://*.happpyagent.ai/*",
     "http://127.0.0.1:4000/*"
   ],
   "commands": {
