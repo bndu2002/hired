@@ -34,6 +34,8 @@ const AutomationStatusSchema = z.object({
   sendWindow: z.string(),
   withinWindow: z.boolean(),
   running: z.boolean(),
+  failureStreak: z.number().default(0),
+  lastFailureReason: z.string().nullable().default(null),
   caps: z.object({
     connects: CapUsageSchema,
     dms: CapUsageSchema,

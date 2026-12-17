@@ -292,12 +292,49 @@ export function unwrapToolResult(toolName: string, raw: unknown): unknown {
  * Import of the SDK is done lazily inside the factory so unit tests (which
  * inject fakes) never load it.
  */
+/**
+ * Kill stale linkedin_mcp_server processes before spawning a fresh one.
+ *
+ * Live incident (Dec 17): orphaned MCP children from force-killed Hired
+ * servers kept OWNERSHIP of the shared browser profile; every new spawn
+ * lost the ownership check and exited instantly ("MCP error -32000:
+ * Connection closed"), and the scheduler retried into the void for three
+ * days. A single Hired server runs per machine (port guard), so any
+ * pre-existing linkedin_mcp_server process at spawn time is either our
+ * own crashed child or an orphan — killing it is always correct.
+ * Best-effort and Windows-only (this deployment); failures are logged,
+ * never fatal.
+ */
+async function sweepStaleMcpProcesses(): Promise<void> {
+  if (process.platform !== 'win32') return;
+  const { execFile } = await import('node:child_process');
+  await new Promise<void>((resolve) => {
+    execFile(
+      'powershell',
+      [
+        '-NoProfile',
+        '-Command',
+        "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'linkedin_mcp_server' -and ($_.Name -eq 'python.exe' -or $_.Name -eq 'uv.exe') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
+      ],
+      { timeout: 15_000 },
+      (err) => {
+        if (err) {
+          logger.warn({ err }, 'linkedin-mcp: stale-process sweep failed (non-fatal)');
+        }
+        resolve();
+      },
+    );
+  });
+}
+
 export function createStdioConnectionFactory(mcpDir: string): McpConnectionFactory {
   return async () => {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { StdioClientTransport } = await import(
       '@modelcontextprotocol/sdk/client/stdio.js'
     );
+
+    await sweepStaleMcpProcesses();
 
     const transport = new StdioClientTransport({
       command: 'uv',
