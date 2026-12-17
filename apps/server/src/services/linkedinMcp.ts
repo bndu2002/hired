@@ -352,6 +352,10 @@ export function createStdioConnectionFactory(mcpDir: string): McpConnectionFacto
         '-m',
         'linkedin_mcp_server',
         '--no-auto-import',
+        // INFO so connect-flow decisions (action signals, More-menu rereads)
+        // land in the trace run's server.log for post-mortems.
+        '--log-level',
+        'info',
       ],
       // Inherit env (uv + Chrome need PATH, APPDATA etc. on Windows).
     });

@@ -50,7 +50,8 @@ const LINKEDIN_TRANSITIONS: Readonly<
     | 'linkedin_dm_drafted'
     | 'linkedin_dm_approved'
     | 'linkedin_dm_sent'
-    | 'outreach_expired',
+    | 'outreach_expired'
+    | 'skip_reverted',
     { readonly from: ReadonlySet<LinkedinStatus>; readonly to: LinkedinStatus }
   >
 > = {
@@ -106,6 +107,16 @@ const LINKEDIN_TRANSITIONS: Readonly<
     // from-sets below.
     from: new Set(['CONNECT_SENT', 'DM_SENT']),
     to: 'DECLINED',
+  },
+  skip_reverted: {
+    // Repairs a FALSE automation outcome (e.g. the Dec 17 stale
+    // Connect-link detection): a skip that should have been a send, or a
+    // CONNECT_SENT recorded off a misread "pending" when no invitation
+    // ever existed on LinkedIn. Puts the contact back in the connect
+    // queue; the original queue_skipped / linkedin_connect_sent event
+    // stays in the log. payload.reason names the false outcome.
+    from: new Set(['SKIPPED', 'CONNECT_SENT']),
+    to: 'CONNECT_DRAFTED',
   },
 };
 

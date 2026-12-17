@@ -52,6 +52,12 @@ function expired(reason: 'connect_not_accepted' | 'no_reply'): AppEvent {
 function queueSkipped(kind: 'connect' | 'dm'): AppEvent {
   return { type: 'queue_skipped', payload: { kind } };
 }
+function skipReverted(): AppEvent {
+  return {
+    type: 'skip_reverted',
+    payload: { kind: 'connect', reason: 'false outcome from stale detection' },
+  };
+}
 
 function gmailQueued(): AppEvent {
   return { type: 'gmail_queued', payload: {} };
@@ -226,6 +232,27 @@ describe('nextLinkedinStatus — happy path transitions', () => {
 
   it('RESURRECTION: DECLINED + reply(linkedin) → REPLIED (late reply after expiry)', () => {
     expect(nextLinkedinStatus('DECLINED', reply('linkedin'))).toBe('REPLIED');
+  });
+
+  // ── skip_reverted (repair of false automation outcomes, Dec 17 2026) ──
+
+  it('SKIPPED + skip_reverted → CONNECT_DRAFTED (false skip repaired)', () => {
+    expect(nextLinkedinStatus('SKIPPED', skipReverted())).toBe('CONNECT_DRAFTED');
+  });
+
+  it('CONNECT_SENT + skip_reverted → CONNECT_DRAFTED (false "pending" send repaired)', () => {
+    expect(nextLinkedinStatus('CONNECT_SENT', skipReverted())).toBe(
+      'CONNECT_DRAFTED',
+    );
+  });
+
+  it('skip_reverted from live states throws (repair tool only unwinds false outcomes)', () => {
+    expect(() => nextLinkedinStatus('CONNECTED', skipReverted())).toThrow(
+      /illegal transition/,
+    );
+    expect(() => nextLinkedinStatus('REPLIED', skipReverted())).toThrow(
+      /illegal transition/,
+    );
   });
 
   it('CONNECTED + queue_skipped(dm) throws (no DM has been drafted yet)', () => {

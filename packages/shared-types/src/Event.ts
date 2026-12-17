@@ -136,6 +136,18 @@ export interface EventPayloads {
     threadId?: string;
   };
 
+  /** Reverse a FALSE automation outcome (Dec 17 incident: stale
+   *  Connect-link detection skipped five connectable profiles and
+   *  recorded one CONNECT_SENT off a misread "pending" with no real
+   *  invitation behind it). Legal from SKIPPED or CONNECT_SENT back to
+   *  CONNECT_DRAFTED; written by repair tooling, the original
+   *  queue_skipped / linkedin_connect_sent stays in the log
+   *  (append-only, D3). */
+  skip_reverted: {
+    kind: 'connect';
+    reason: string;
+  };
+
   // Lifecycle expiry (D11 hygiene): stop polling long-dead outreach.
   // CONNECT_SENT → DECLINED when the invite sits unaccepted past the
   // window; DM_SENT → DECLINED when the conversation stays silent after
