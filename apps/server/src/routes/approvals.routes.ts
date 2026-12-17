@@ -24,6 +24,8 @@ export const approvalsRouter: RouterType = Router();
 const approveDmBodySchema = z.object({
   // A LinkedIn DM caps out around 8000 chars; 1 min keeps empty approvals out.
   text: z.string().min(1).max(8000),
+  // Also send the resume as a follow-on file message (resume feature).
+  attachResume: z.boolean().optional(),
 });
 
 const contactIdSchema = z.coerce.number().int().positive();
@@ -46,6 +48,7 @@ approvalsRouter.post('/:contactId/approve-dm', async (req, res, next) => {
     const result = await approveDm({
       contactId: contactId.data,
       text: body.data.text,
+      attachResume: body.data.attachResume,
     });
 
     switch (result.status) {

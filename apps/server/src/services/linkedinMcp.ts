@@ -512,6 +512,21 @@ export class LinkedInMcp {
     );
   }
 
+  /** Send a local file as its own message in a thread (our local MCP
+   *  extension — the resume follow-on after an approved DM). */
+  async sendAttachmentToConversation(
+    threadId: string,
+    filePath: string,
+  ): Promise<MessageResult> {
+    return MessageResultSchema.parse(
+      await this.call('send_attachment_to_conversation', {
+        thread_id: threadId,
+        file_path: filePath,
+        confirm_send: true,
+      }),
+    );
+  }
+
   /** Read a profile (acceptance detection: connection degree / Connect state). */
   async getPersonProfile(linkedinUsername: string): Promise<LooseObject> {
     return LooseObjectSchema.parse(

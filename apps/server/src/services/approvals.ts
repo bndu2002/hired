@@ -37,6 +37,9 @@ export interface ApproveDmInput {
   readonly contactId: number;
   /** The exact text to send — the (possibly edited) draft as approved. */
   readonly text: string;
+  /** Also send the resume as a follow-on file message in the same thread
+   *  (requires `linkedin.resume_path` to be set). */
+  readonly attachResume?: boolean | undefined;
 }
 
 export type ApproveDmResult =
@@ -64,7 +67,12 @@ export async function approveDm(input: ApproveDmInput): Promise<ApproveDmResult>
     return { status: 'contact_not_found', contactId: input.contactId };
   }
 
-  const event = makeEvent('linkedin_dm_approved', { approvedText: input.text });
+  const event = makeEvent(
+    'linkedin_dm_approved',
+    input.attachResume
+      ? { approvedText: input.text, attachResume: true }
+      : { approvedText: input.text },
+  );
 
   if (!canApplyLinkedinEvent(contact.linkedinStatus, event)) {
     logger.info(

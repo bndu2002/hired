@@ -27,6 +27,8 @@ const ApproveDmOkSchema = z.object({
 export interface ApproveDmInput {
   readonly contactId: number;
   readonly text: string;
+  /** Also send the resume as a follow-on file message in the thread. */
+  readonly attachResume?: boolean;
 }
 
 export type ApproveDmResult =
@@ -82,7 +84,12 @@ export function useApproveDm(): UseMutationResult<
       try {
         const raw = await apiFetch<unknown>(
           `/api/approvals/${input.contactId}/approve-dm`,
-          { method: 'POST', body: { text: input.text } },
+          {
+            method: 'POST',
+            body: input.attachResume
+              ? { text: input.text, attachResume: true }
+              : { text: input.text },
+          },
         );
         return ApproveDmOkSchema.parse(raw);
       } catch (err) {

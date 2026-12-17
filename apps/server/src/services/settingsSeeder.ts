@@ -137,6 +137,10 @@ export const SETTING_KEYS = {
    *  follow-up flow has finished. */
   linkedinExpireConnectAfterDays: 'linkedin.expire.connect_after_days',
   linkedinExpireReplyAfterDays: 'linkedin.expire.reply_after_days',
+  /** Absolute path of the resume PDF on THIS machine (never committed —
+   *  the repo is public). Empty = attachment feature off; the Approvals
+   *  card hides its checkbox. */
+  linkedinResumePath: 'linkedin.resume_path',
 } as const;
 
 // ─── seeder ─────────────────────────────────────────────────────────────────
@@ -181,6 +185,8 @@ export async function seedDefaultSettings(): Promise<void> {
     { key: SETTING_KEYS.linkedinSelfDisplayName, value: '' },
     { key: SETTING_KEYS.linkedinExpireConnectAfterDays, value: '30' },
     { key: SETTING_KEYS.linkedinExpireReplyAfterDays, value: '14' },
+    // Empty on purpose — the user sets their local resume path explicitly.
+    { key: SETTING_KEYS.linkedinResumePath, value: '' },
   ];
 
   let insertedCount = 0;

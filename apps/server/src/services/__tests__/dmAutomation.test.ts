@@ -28,13 +28,26 @@ interface SentCall {
 function makeFixture(
   contacts: FixtureContact[],
   mcpResult: MessageResult | (() => MessageResult),
+  options?: {
+    attachRequested?: boolean;
+    resumePath?: string | null;
+    attachResult?: MessageResult | (() => MessageResult);
+  },
 ) {
   const store = new Map(contacts.map((c) => [c.id, { ...c }]));
   const events: Array<{ contactId: number; event: AppEvent }> = [];
   const sends: SentCall[] = [];
+  const attachCalls: Array<{ threadId: string; filePath: string }> = [];
   const threadIds = new Map<number, string>();
 
   const deps: DmProviderDeps = {
+    getAttachRequested: async () => options?.attachRequested ?? false,
+    getResumePath: async () => options?.resumePath ?? null,
+    sendAttachment: async (threadId, filePath) => {
+      attachCalls.push({ threadId, filePath });
+      const r = options?.attachResult ?? { sent: true };
+      return typeof r === 'function' ? r() : r;
+    },
     listApproved: async () =>
       [...store.values()]
         .filter((c) => c.linkedinStatus === 'DM_APPROVED')
@@ -56,7 +69,7 @@ function makeFixture(
     },
   };
 
-  return { deps, store, events, sends, threadIds };
+  return { deps, store, events, sends, attachCalls, threadIds };
 }
 
 function approved(id: number, overrides: Partial<FixtureContact> = {}): FixtureContact {
@@ -254,6 +267,110 @@ describe('dm provider — execute', () => {
       f.events.filter((e) => e.event.type === 'linkedin_dm_sent'),
     ).toHaveLength(0);
     expect(f.store.get(1)?.linkedinStatus).toBe('REPLIED');
+  });
+
+  it('approved-with-resume → text DM first, then the file into the same thread', async () => {
+    const f = makeFixture(
+      [approved(1)],
+      { sent: true, thread_id: '2-thread==' },
+      {
+        attachRequested: true,
+        resumePath: 'C:/resumes/vandana.pdf',
+        attachResult: { sent: true },
+      },
+    );
+    const provider = createDmActionProvider(f.deps);
+
+    const outcome = await (await provider.nextDue())?.execute();
+
+    expect(outcome?.outcome).toBe('ok');
+    expect(f.attachCalls).toEqual([
+      { threadId: '2-thread==', filePath: 'C:/resumes/vandana.pdf' },
+    ]);
+    expect(f.events[0]?.event.payload).toMatchObject({
+      via: 'linkedin_mcp',
+      threadId: '2-thread==',
+      resumeAttached: true,
+    });
+  });
+
+  it('attachment failure NEVER fails the action — recorded on the event instead', async () => {
+    const f = makeFixture(
+      [approved(1)],
+      { sent: true, thread_id: '2-thread==' },
+      {
+        attachRequested: true,
+        resumePath: 'C:/resumes/vandana.pdf',
+        attachResult: {
+          sent: false,
+          status: 'attachment_upload_failed',
+          message: 'The attachment did not finish uploading in time.',
+        },
+      },
+    );
+    const provider = createDmActionProvider(f.deps);
+
+    const outcome = await (await provider.nextDue())?.execute();
+
+    expect(outcome?.outcome).toBe('ok'); // the text DM is delivered
+    expect(f.store.get(1)?.linkedinStatus).toBe('DM_SENT');
+    expect(f.events[0]?.event.payload).toMatchObject({
+      resumeAttached: false,
+      resumeAttachNote: 'The attachment did not finish uploading in time.',
+    });
+  });
+
+  it('attach requested but no resume path configured → honest false + note', async () => {
+    const f = makeFixture(
+      [approved(1)],
+      { sent: true, thread_id: '2-thread==' },
+      { attachRequested: true, resumePath: null },
+    );
+    const provider = createDmActionProvider(f.deps);
+
+    await (await provider.nextDue())?.execute();
+
+    expect(f.attachCalls).toHaveLength(0);
+    expect(f.events[0]?.event.payload).toMatchObject({
+      resumeAttached: false,
+      resumeAttachNote: 'linkedin.resume_path is not set',
+    });
+  });
+
+  it('attachment tool throwing is contained — DM stays recorded', async () => {
+    const f = makeFixture(
+      [approved(1)],
+      { sent: true, thread_id: '2-thread==' },
+      {
+        attachRequested: true,
+        resumePath: 'C:/resumes/vandana.pdf',
+        attachResult: () => {
+          throw new Error('transport died mid-upload');
+        },
+      },
+    );
+    const provider = createDmActionProvider(f.deps);
+
+    const outcome = await (await provider.nextDue())?.execute();
+
+    expect(outcome?.outcome).toBe('ok');
+    expect(f.events[0]?.event.payload).toMatchObject({
+      resumeAttached: false,
+      resumeAttachNote: 'transport died mid-upload',
+    });
+  });
+
+  it('no attach requested → no attach fields on the event, no attach call', async () => {
+    const f = makeFixture([approved(1)], { sent: true, thread_id: '2-t==' });
+    const provider = createDmActionProvider(f.deps);
+
+    await (await provider.nextDue())?.execute();
+
+    expect(f.attachCalls).toHaveLength(0);
+    expect(f.events[0]?.event.payload).toEqual({
+      via: 'linkedin_mcp',
+      threadId: '2-t==',
+    });
   });
 
   it('after a successful send the contact is no longer due', async () => {
