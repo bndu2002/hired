@@ -42,6 +42,7 @@ const AutomationStatusSchema = z.object({
     followups: CapUsageSchema,
   }),
   mcpConfigured: z.boolean(),
+  resumeConfigured: z.boolean().default(false),
 });
 
 export type AutomationStatus = z.infer<typeof AutomationStatusSchema>;

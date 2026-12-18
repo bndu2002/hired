@@ -116,6 +116,7 @@ export function LinkedinQueuePage() {
           items={queueQuery.data?.dm ?? []}
           approvedItems={queueQuery.data?.approvedDm ?? []}
           automationOn={automationOn}
+          resumeConfigured={status?.resumeConfigured === true}
         />
       ) : (
         <FollowupList
@@ -350,10 +351,12 @@ function DmList({
   items,
   approvedItems,
   automationOn,
+  resumeConfigured,
 }: {
   readonly items: readonly QueueDmItem[];
   readonly approvedItems: readonly QueueDmItem[];
   readonly automationOn: boolean;
+  readonly resumeConfigured: boolean;
 }) {
   if (items.length === 0 && approvedItems.length === 0) {
     return (
@@ -370,7 +373,7 @@ function DmList({
           {items.map((item) => (
             <li key={item.contactId}>
               {automationOn ? (
-                <ApprovalDmCard item={item} />
+                <ApprovalDmCard item={item} resumeConfigured={resumeConfigured} />
               ) : (
                 <DmCard item={item} />
               )}
@@ -555,12 +558,21 @@ function ConnectCard({
 
 // ─── approval DM card (automation mode) ─────────────────────────────────────
 
-function ApprovalDmCard({ item }: { readonly item: QueueDmItem }) {
+function ApprovalDmCard({
+  item,
+  resumeConfigured,
+}: {
+  readonly item: QueueDmItem;
+  readonly resumeConfigured: boolean;
+}) {
   const approve = useApproveDm();
   const markSkipped = useMarkSkipped();
   const { toast } = useToast();
   const [text, setText] = useState(item.draft);
   const [confirmingSkip, setConfirmingSkip] = useState(false);
+  // Default ON when a resume path is configured: sharing the resume with
+  // the referral ask is the common case; untick per-contact to skip it.
+  const [attachResume, setAttachResume] = useState(resumeConfigured);
 
   const edited = text !== item.draft;
 
@@ -619,10 +631,15 @@ function ApprovalDmCard({ item }: { readonly item: QueueDmItem }) {
             disabled={approve.isPending || text.trim().length === 0}
             onClick={() =>
               approve.mutate(
-                { contactId: item.contactId, text },
+                attachResume
+                  ? { contactId: item.contactId, text, attachResume: true }
+                  : { contactId: item.contactId, text },
                 {
                   onSuccess: () =>
-                    toast('success', `DM to ${item.name} approved — the agent will send it.`),
+                    toast(
+                      'success',
+                      `DM to ${item.name} approved — the agent will send it${attachResume ? ' with your resume' : ''}.`,
+                    ),
                   onError: (err) => toast('error', `Approve failed: ${err.message}`),
                 },
               )
@@ -630,6 +647,17 @@ function ApprovalDmCard({ item }: { readonly item: QueueDmItem }) {
           >
             Approve — agent sends it
           </Button>
+          {resumeConfigured && (
+            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                checked={attachResume}
+                onChange={(e) => setAttachResume(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300"
+              />
+              Attach resume (sent as a file right after the DM)
+            </label>
+          )}
           <Button
             variant="secondary"
             size="sm"

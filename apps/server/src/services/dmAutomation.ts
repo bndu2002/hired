@@ -29,6 +29,7 @@
 
 import type { AppEvent, LinkedinStatus } from '@hired/types';
 import { makeEvent } from '../core/events.js';
+import { parseInboxThreadRefs } from '../core/linkedinMcpParsers.js';
 import { extractLinkedInSlug } from '../core/linkedinNotificationParser.js';
 import {
   canApplyLinkedinEvent,
@@ -36,7 +37,9 @@ import {
 } from '../core/stateMachines.js';
 import * as contactRepo from '../db/repositories/contact.repo.js';
 import * as eventRepo from '../db/repositories/event.repo.js';
+import * as settingRepo from '../db/repositories/setting.repo.js';
 import { logger } from '../logger.js';
+import { SETTING_KEYS } from './settingsSeeder.js';
 import type {
   ActionProvider,
   AutomationAction,
@@ -52,6 +55,7 @@ import {
 
 export interface DmCandidate {
   readonly id: number;
+  readonly name: string;
   readonly linkedinUrl: string | null;
   readonly linkedinStatus: LinkedinStatus;
   readonly linkedinDmDraft: string | null;
@@ -74,6 +78,25 @@ export interface DmProviderDeps {
     linkedinUsername: string,
     message: string,
   ) => Promise<MessageResult>;
+  /** Was this approval given with "attach resume" ticked? Read from the
+   *  latest linkedin_dm_approved event (events are the truth, D3). */
+  readonly getAttachRequested: (contactId: number) => Promise<boolean>;
+  /** The configured local resume path, or null when unset. */
+  readonly getResumePath: () => Promise<string | null>;
+  /** Send the resume as a follow-on file message (local MCP extension). */
+  readonly sendAttachment: (
+    threadId: string,
+    filePath: string,
+  ) => Promise<MessageResult>;
+  /** Resolve the thread id for a just-sent DM from the inbox. LinkedIn's
+   *  send result carries no thread id when the message opened a brand-new
+   *  conversation from the profile composer (Dec 18 finding: both live
+   *  DMs that day), so the attach follow-on needs this fallback. The
+   *  inbox is newest-first and we messaged this person seconds ago, so
+   *  the first participant-name match is our conversation. */
+  readonly resolveThreadId: (
+    contactName: string,
+  ) => Promise<string | undefined>;
 }
 
 function defaultDeps(): DmProviderDeps {
@@ -84,6 +107,7 @@ function defaultDeps(): DmProviderDeps {
       return c
         ? {
             id: c.id,
+            name: c.name,
             linkedinUrl: c.linkedinUrl,
             linkedinStatus: c.linkedinStatus,
             linkedinDmDraft: c.linkedinDmDraft,
@@ -101,6 +125,48 @@ function defaultDeps(): DmProviderDeps {
         );
       }
       return mcp.sendMessage(linkedinUsername, message);
+    },
+    getAttachRequested: async (contactId) => {
+      const events = await eventRepo.listByContactsAndTypes(
+        [contactId],
+        ['linkedin_dm_approved'],
+      );
+      const latest = events[events.length - 1];
+      return (latest?.payload as { attachResume?: boolean } | undefined)
+        ?.attachResume === true;
+    },
+    getResumePath: async () => {
+      const setting = await settingRepo.get(SETTING_KEYS.linkedinResumePath);
+      const value = setting?.value.trim();
+      return value ? value : null;
+    },
+    sendAttachment: (threadId, filePath) => {
+      const mcp = getLinkedInMcp();
+      if (!mcp) {
+        throw new Error(
+          'dm automation: LINKEDIN_MCP_DIR not configured but provider registered',
+        );
+      }
+      return mcp.sendAttachmentToConversation(threadId, filePath);
+    },
+    resolveThreadId: async (contactName) => {
+      const mcp = getLinkedInMcp();
+      if (!mcp) {
+        throw new Error(
+          'dm automation: LINKEDIN_MCP_DIR not configured but provider registered',
+        );
+      }
+      const inbox = await mcp.getInbox(20);
+      const refs = parseInboxThreadRefs(
+        (inbox as { references?: unknown }).references,
+      );
+      const wanted = contactName.trim().toLowerCase();
+      for (const ref of refs) {
+        // Newest-first: the first thread with this person is the one the
+        // DM we just sent lives in (same rule as the poller's pass B).
+        if (ref.participantName.toLowerCase() === wanted) return ref.threadId;
+      }
+      return undefined;
     },
   };
 }
@@ -198,16 +264,71 @@ function makeDmAction(
 
       switch (classified.outcome) {
         case 'ok': {
-          const threadId =
+          let threadId =
             typeof result.thread_id === 'string' && result.thread_id.length > 0
               ? result.thread_id
               : undefined;
-          const sentEvent = makeEvent(
-            'linkedin_dm_sent',
-            threadId !== undefined
-              ? { via: 'linkedin_mcp', threadId }
-              : { via: 'linkedin_mcp' },
-          );
+
+          // Resume follow-on (Dec 2026): best-effort, after the text DM is
+          // already delivered. A failure here NEVER fails the action (that
+          // would risk re-sending the DM) — it is recorded on the event and
+          // surfaced in Activity for a manual follow-through.
+          let resumeAttached: boolean | undefined;
+          let resumeAttachNote: string | undefined;
+          if (await deps.getAttachRequested(contactId)) {
+            const resumePath = await deps.getResumePath();
+            if (resumePath && threadId === undefined) {
+              // A DM that opened a brand-new conversation comes back with
+              // no thread id — look it up in the inbox we just wrote to.
+              try {
+                threadId = await deps.resolveThreadId(contact.name);
+                if (threadId !== undefined) {
+                  await deps.updateLinkedinThreadId(contactId, threadId);
+                }
+              } catch (err) {
+                logger.warn(
+                  { contactId, err },
+                  'dm automation: inbox lookup for the new thread id failed',
+                );
+              }
+            }
+            if (!resumePath) {
+              resumeAttached = false;
+              resumeAttachNote = 'linkedin.resume_path is not set';
+            } else if (threadId === undefined) {
+              resumeAttached = false;
+              resumeAttachNote =
+                'no thread id from the send result or the inbox lookup';
+            } else {
+              try {
+                const attach = await deps.sendAttachment(threadId, resumePath);
+                if (attach.sent === true) {
+                  resumeAttached = true;
+                } else {
+                  resumeAttached = false;
+                  resumeAttachNote =
+                    attach.message ?? attach.status ?? 'attachment not sent';
+                }
+              } catch (err) {
+                resumeAttached = false;
+                resumeAttachNote =
+                  err instanceof Error ? err.message : String(err);
+              }
+            }
+            if (resumeAttached === false) {
+              logger.warn(
+                { contactId, threadId: threadId ?? null, note: resumeAttachNote },
+                'dm automation: DM sent but the resume attachment did not go — follow through manually',
+              );
+            }
+          }
+
+          const sentEvent = makeEvent('linkedin_dm_sent', {
+            via: 'linkedin_mcp',
+            ...(threadId !== undefined ? { threadId } : {}),
+            ...(resumeAttached !== undefined ? { resumeAttached } : {}),
+            ...(resumeAttachNote !== undefined ? { resumeAttachNote } : {}),
+          });
           const status = await applyEvent(
             deps,
             contactId,

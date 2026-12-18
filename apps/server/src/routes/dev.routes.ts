@@ -155,6 +155,43 @@ devRouter.get('/mcp/conversation', async (req, res, next) => {
   }
 });
 
+/**
+ * POST /api/dev/mcp/attach { threadId, filePath } — fire the local
+ * send_attachment_to_conversation tool directly (resume-attachment drill:
+ * validate the upload mechanics against a known safe thread before any
+ * real recruiter sees them).
+ */
+const attachProbeSchema = z.object({
+  threadId: z.string().min(1),
+  filePath: z.string().min(1),
+});
+
+devRouter.post('/mcp/attach', async (req, res, next) => {
+  try {
+    const parsed = attachProbeSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res
+        .status(400)
+        .json({ error: 'invalid_payload', details: parsed.error.flatten() });
+      return;
+    }
+    const { getLinkedInMcp } = await import('../services/linkedinMcp.js');
+    const mcp = getLinkedInMcp();
+    if (!mcp) {
+      res.status(409).json({ error: 'mcp_not_configured' });
+      return;
+    }
+    const result = await mcp.sendAttachmentToConversation(
+      parsed.data.threadId,
+      parsed.data.filePath,
+    );
+    logger.info({ result }, 'dev: attachment probe result');
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
 const drillSeedSchema = z.object({
   /** The alt account's profile URL — the drill's target. */
   linkedinUrl: z.string().url(),

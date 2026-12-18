@@ -14,7 +14,9 @@
 import { type Router as RouterType, Router } from 'express';
 import { z } from 'zod';
 import { config } from '../config/index.js';
+import * as settingRepo from '../db/repositories/setting.repo.js';
 import { automationScheduler } from '../services/linkedinAutomation.js';
+import { SETTING_KEYS } from '../services/settingsSeeder.js';
 
 export const linkedinAutomationRouter: RouterType = Router();
 
@@ -27,11 +29,17 @@ const pauseBodySchema = z.object({
 linkedinAutomationRouter.get('/status', async (_req, res, next) => {
   try {
     const status = await automationScheduler.getStatus();
+    const resumePath = (
+      await settingRepo.get(SETTING_KEYS.linkedinResumePath)
+    )?.value.trim();
     res.json({
       ...status,
       // When the MCP dir isn't configured, the UI should hide the enable
       // toggle entirely — there is nothing to enable (tasks.md § 8.1).
       mcpConfigured: config.LINKEDIN_MCP_DIR !== undefined,
+      // The Approvals card shows its "Attach resume" checkbox only when a
+      // resume path is configured (resume feature, Dec 2026).
+      resumeConfigured: Boolean(resumePath),
     });
   } catch (err) {
     next(err);

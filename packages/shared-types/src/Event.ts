@@ -87,12 +87,20 @@ export interface EventPayloads {
    *  The scheduler sends ONLY what an approval event carries. */
   linkedin_dm_approved: {
     approvedText: string;
+    /** User also approved sending the resume as a follow-on file message
+     *  in the same thread (Dec 2026 resume feature). */
+    attachResume?: boolean;
   };
   linkedin_dm_sent: {
     /** 'linkedin_mcp' when the automation sent it; absent for manual sends. */
     via?: 'linkedin_mcp';
     /** LinkedIn messaging thread id from the send result, when returned. */
     threadId?: string;
+    /** Present only when a resume attachment was requested: whether the
+     *  file message actually dispatched after the text DM. */
+    resumeAttached?: boolean;
+    /** Why the attachment didn't dispatch, when resumeAttached is false. */
+    resumeAttachNote?: string;
   };
 
   // Reply handling
@@ -126,6 +134,18 @@ export interface EventPayloads {
   followup_sent: {
     via?: 'linkedin_mcp';
     threadId?: string;
+  };
+
+  /** Reverse a FALSE automation outcome (Dec 17 incident: stale
+   *  Connect-link detection skipped five connectable profiles and
+   *  recorded one CONNECT_SENT off a misread "pending" with no real
+   *  invitation behind it). Legal from SKIPPED or CONNECT_SENT back to
+   *  CONNECT_DRAFTED; written by repair tooling, the original
+   *  queue_skipped / linkedin_connect_sent stays in the log
+   *  (append-only, D3). */
+  skip_reverted: {
+    kind: 'connect';
+    reason: string;
   };
 
   // Lifecycle expiry (D11 hygiene): stop polling long-dead outreach.

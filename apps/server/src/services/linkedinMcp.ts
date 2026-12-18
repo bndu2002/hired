@@ -352,6 +352,10 @@ export function createStdioConnectionFactory(mcpDir: string): McpConnectionFacto
         '-m',
         'linkedin_mcp_server',
         '--no-auto-import',
+        // INFO so connect-flow decisions (action signals, More-menu rereads)
+        // land in the trace run's server.log for post-mortems.
+        '--log-level',
+        'info',
       ],
       // Inherit env (uv + Chrome need PATH, APPDATA etc. on Windows).
     });
@@ -507,6 +511,21 @@ export class LinkedInMcp {
       await this.call('reply_to_conversation', {
         thread_id: threadId,
         message,
+        confirm_send: true,
+      }),
+    );
+  }
+
+  /** Send a local file as its own message in a thread (our local MCP
+   *  extension — the resume follow-on after an approved DM). */
+  async sendAttachmentToConversation(
+    threadId: string,
+    filePath: string,
+  ): Promise<MessageResult> {
+    return MessageResultSchema.parse(
+      await this.call('send_attachment_to_conversation', {
+        thread_id: threadId,
+        file_path: filePath,
         confirm_send: true,
       }),
     );
