@@ -29,6 +29,7 @@
 
 import type { AppEvent, LinkedinStatus } from '@hired/types';
 import { makeEvent } from '../core/events.js';
+import { parseInboxThreadRefs } from '../core/linkedinMcpParsers.js';
 import { extractLinkedInSlug } from '../core/linkedinNotificationParser.js';
 import {
   canApplyLinkedinEvent,
@@ -54,6 +55,7 @@ import {
 
 export interface DmCandidate {
   readonly id: number;
+  readonly name: string;
   readonly linkedinUrl: string | null;
   readonly linkedinStatus: LinkedinStatus;
   readonly linkedinDmDraft: string | null;
@@ -86,6 +88,15 @@ export interface DmProviderDeps {
     threadId: string,
     filePath: string,
   ) => Promise<MessageResult>;
+  /** Resolve the thread id for a just-sent DM from the inbox. LinkedIn's
+   *  send result carries no thread id when the message opened a brand-new
+   *  conversation from the profile composer (Dec 18 finding: both live
+   *  DMs that day), so the attach follow-on needs this fallback. The
+   *  inbox is newest-first and we messaged this person seconds ago, so
+   *  the first participant-name match is our conversation. */
+  readonly resolveThreadId: (
+    contactName: string,
+  ) => Promise<string | undefined>;
 }
 
 function defaultDeps(): DmProviderDeps {
@@ -96,6 +107,7 @@ function defaultDeps(): DmProviderDeps {
       return c
         ? {
             id: c.id,
+            name: c.name,
             linkedinUrl: c.linkedinUrl,
             linkedinStatus: c.linkedinStatus,
             linkedinDmDraft: c.linkedinDmDraft,
@@ -136,6 +148,25 @@ function defaultDeps(): DmProviderDeps {
         );
       }
       return mcp.sendAttachmentToConversation(threadId, filePath);
+    },
+    resolveThreadId: async (contactName) => {
+      const mcp = getLinkedInMcp();
+      if (!mcp) {
+        throw new Error(
+          'dm automation: LINKEDIN_MCP_DIR not configured but provider registered',
+        );
+      }
+      const inbox = await mcp.getInbox(20);
+      const refs = parseInboxThreadRefs(
+        (inbox as { references?: unknown }).references,
+      );
+      const wanted = contactName.trim().toLowerCase();
+      for (const ref of refs) {
+        // Newest-first: the first thread with this person is the one the
+        // DM we just sent lives in (same rule as the poller's pass B).
+        if (ref.participantName.toLowerCase() === wanted) return ref.threadId;
+      }
+      return undefined;
     },
   };
 }
@@ -233,7 +264,7 @@ function makeDmAction(
 
       switch (classified.outcome) {
         case 'ok': {
-          const threadId =
+          let threadId =
             typeof result.thread_id === 'string' && result.thread_id.length > 0
               ? result.thread_id
               : undefined;
@@ -246,12 +277,28 @@ function makeDmAction(
           let resumeAttachNote: string | undefined;
           if (await deps.getAttachRequested(contactId)) {
             const resumePath = await deps.getResumePath();
+            if (resumePath && threadId === undefined) {
+              // A DM that opened a brand-new conversation comes back with
+              // no thread id — look it up in the inbox we just wrote to.
+              try {
+                threadId = await deps.resolveThreadId(contact.name);
+                if (threadId !== undefined) {
+                  await deps.updateLinkedinThreadId(contactId, threadId);
+                }
+              } catch (err) {
+                logger.warn(
+                  { contactId, err },
+                  'dm automation: inbox lookup for the new thread id failed',
+                );
+              }
+            }
             if (!resumePath) {
               resumeAttached = false;
               resumeAttachNote = 'linkedin.resume_path is not set';
             } else if (threadId === undefined) {
               resumeAttached = false;
-              resumeAttachNote = 'the send result returned no thread id';
+              resumeAttachNote =
+                'no thread id from the send result or the inbox lookup';
             } else {
               try {
                 const attach = await deps.sendAttachment(threadId, resumePath);
