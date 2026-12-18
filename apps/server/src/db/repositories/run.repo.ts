@@ -41,6 +41,64 @@ function rowToRun(r: RunRow): Run {
   };
 }
 
+export interface PriorCompanyOutreach {
+  readonly runId: number;
+  readonly jobId: number;
+  readonly jobTitle: string;
+  readonly lastRunAt: string;
+  readonly contactedCount: number;
+}
+
+/**
+ * The most recent prior run at this company (case-insensitive name match)
+ * where outreach actually started — i.e. at least one contact moved past
+ * PENDING on either channel. Null when the company is fresh.
+ *
+ * Powers the run-once-per-company guard (batch feedback #1, Dec 2026):
+ * discovery warns-and-blocks before spending credits or a cap slot when
+ * the company was already worked, with an explicit Run-anyway override.
+ */
+export async function findPriorCompanyOutreach(
+  companyName: string,
+): Promise<PriorCompanyOutreach | null> {
+  const result = await pool.query<{
+    run_id: number;
+    job_id: number;
+    job_title: string;
+    created_at: Date;
+    contacted_count: string;
+  }>(
+    `
+    SELECT r.id AS run_id,
+           j.id AS job_id,
+           j.job_title,
+           r.created_at,
+           (SELECT COUNT(*) FROM contacts c
+             WHERE c.run_id = r.id
+               AND (c.linkedin_status <> 'PENDING' OR c.gmail_status <> 'PENDING')
+           ) AS contacted_count
+      FROM runs r
+      JOIN jobs j ON j.id = r.job_id
+     WHERE LOWER(j.company_name) = LOWER($1)
+       AND EXISTS (SELECT 1 FROM contacts c
+                    WHERE c.run_id = r.id
+                      AND (c.linkedin_status <> 'PENDING' OR c.gmail_status <> 'PENDING'))
+     ORDER BY r.created_at DESC
+     LIMIT 1
+    `,
+    [companyName],
+  );
+  const row = result.rows[0];
+  if (!row) return null;
+  return {
+    runId: row.run_id,
+    jobId: row.job_id,
+    jobTitle: row.job_title,
+    lastRunAt: row.created_at.toISOString(),
+    contactedCount: Number(row.contacted_count),
+  };
+}
+
 export async function createRun(input: {
   jobId: number;
   channels: RunChannels;

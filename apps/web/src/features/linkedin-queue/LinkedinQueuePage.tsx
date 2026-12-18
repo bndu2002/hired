@@ -157,6 +157,16 @@ function AutomationBanner({ status }: { readonly status: AutomationStatus }) {
           <div className="mt-0.5 text-xs text-emerald-700">
             {capLine(status)}
           </div>
+          {status.failureStreak >= 3 && (
+            <div className="mt-1 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900">
+              ⚠ The last {status.failureStreak} send attempts failed
+              {status.lastFailureReason
+                ? ` (${status.lastFailureReason.slice(0, 140)})`
+                : ''}{' '}
+              — automation is stuck, not idle. Check the server logs / MCP
+              browser.
+            </div>
+          )}
         </div>
         <Button
           variant="secondary"

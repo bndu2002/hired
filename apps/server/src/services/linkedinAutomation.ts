@@ -137,6 +137,16 @@ export interface AutomationStatus {
   readonly sendWindow: string;
   readonly withinWindow: boolean;
   readonly running: boolean;
+  /**
+   * Consecutive ticks that tried to act and failed (retriable outcomes or
+   * MCP unavailable). Dec 17 incident: zombie MCP processes made every
+   * action fail 'retriable' for three days while the banner showed green —
+   * the dashboard surfaces a warning once this streak passes a threshold.
+   * Resets on any successful action (or breaker trip, which is loud).
+   */
+  readonly failureStreak: number;
+  /** The last failure's reason while a streak is active; null otherwise. */
+  readonly lastFailureReason: string | null;
   readonly caps: {
     readonly connects: CapUsage;
     readonly dms: CapUsage;
@@ -154,6 +164,8 @@ export class LinkedInAutomationScheduler {
   private timer: NodeJS.Timeout | null = null;
   private stopped = true;
   private ticking = false;
+  private failureStreak = 0;
+  private lastFailureReason: string | null = null;
 
   constructor(deps?: Partial<SchedulerDeps>) {
     this.deps = { ...defaultDeps(), ...deps };
@@ -258,6 +270,18 @@ export class LinkedInAutomationScheduler {
     return false;
   }
 
+  /** Count a failed action attempt toward the visible streak. */
+  private recordFailure(reason: string): void {
+    this.failureStreak += 1;
+    this.lastFailureReason = reason;
+    if (this.failureStreak === 3 || this.failureStreak % 10 === 0) {
+      logger.error(
+        { failureStreak: this.failureStreak, reason },
+        'linkedin automation: repeated action failures — check the MCP server/browser',
+      );
+    }
+  }
+
   // ── circuit breaker ──
 
   /**
@@ -309,6 +333,8 @@ export class LinkedInAutomationScheduler {
       sendWindow: windowRaw,
       withinWindow: window ? isWithinWindow(this.now(), window) : true,
       running: !this.stopped,
+      failureStreak: this.failureStreak,
+      lastFailureReason: this.failureStreak > 0 ? this.lastFailureReason : null,
       caps: { connects, dms, followups },
     };
   }
@@ -376,6 +402,7 @@ export class LinkedInAutomationScheduler {
         outcome = await action.execute();
       } catch (err) {
         if (err instanceof LinkedInMcpUnavailableError) {
+          this.recordFailure(err.message);
           return { kind: 'mcp_unavailable', nextDelayMs: DELAY_MCP_UNAVAILABLE_MS };
         }
         outcome = classifyToolError(err);
@@ -388,11 +415,19 @@ export class LinkedInAutomationScheduler {
       }
 
       if (outcome.outcome === 'retriable') {
+        this.recordFailure(outcome.reason);
         logger.warn(
-          { kind: action.kind, contactId: action.contactId, reason: outcome.reason },
+          {
+            kind: action.kind,
+            contactId: action.contactId,
+            reason: outcome.reason,
+            failureStreak: this.failureStreak,
+          },
           'linkedin automation: action failed, will retry on a later tick',
         );
       } else {
+        this.failureStreak = 0;
+        this.lastFailureReason = null;
         logger.info(
           { kind: action.kind, contactId: action.contactId, outcome: outcome.outcome },
           'linkedin automation: action executed',

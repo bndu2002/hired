@@ -75,6 +75,29 @@ export type Channels = 'gmail' | 'linkedin' | 'both';
 export interface DiscoverInput {
   readonly jobId: number;
   readonly channels: Channels;
+  /** Override the run-once-per-company guard ("Run anyway"). */
+  readonly force?: boolean;
+}
+
+/** 409 body of the run-once-per-company guard. */
+const CompanyAlreadyRunSchema = z.object({
+  error: z.literal('company_already_run'),
+  companyName: z.string(),
+  priorRun: z.object({
+    runId: z.number(),
+    jobId: z.number(),
+    jobTitle: z.string(),
+    lastRunAt: z.string(),
+    contactedCount: z.number(),
+  }),
+});
+export type CompanyAlreadyRun = z.infer<typeof CompanyAlreadyRunSchema>;
+
+/** Narrow an ApiError to the company-guard 409, or null. */
+export function asCompanyAlreadyRun(error: unknown): CompanyAlreadyRun | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  const parsed = CompanyAlreadyRunSchema.safeParse(error.body);
+  return parsed.success ? parsed.data : null;
 }
 
 // ─── mutation hook ───────────────────────────────────────────────────────────

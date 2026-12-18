@@ -18,6 +18,8 @@ export const agentRouter: RouterType = Router();
 const discoverBody = z.object({
   jobId: z.number().int().positive(),
   channels: z.enum(['gmail', 'linkedin', 'both']),
+  // Run-once-per-company override (the modal's "Run anyway").
+  force: z.boolean().optional(),
 });
 
 /**
@@ -69,6 +71,15 @@ agentRouter.post('/discover', async (req, res, next) => {
           message: `Daily cap reached (${result.currentCount}/${result.cap}). Resumes tomorrow.`,
           currentCount: result.currentCount,
           cap: result.cap,
+        });
+        return;
+
+      case 'company_already_run':
+        res.status(409).json({
+          error: 'company_already_run',
+          companyName: result.companyName,
+          priorRun: result.priorRun,
+          message: `You already contacted ${result.priorRun.contactedCount} people at ${result.companyName}.`,
         });
         return;
 

@@ -42,6 +42,8 @@ import {
 export interface DiscoverInput {
   jobId: number;
   channels: RunChannels;
+  /** Override the run-once-per-company guard (user clicked Run anyway). */
+  force?: boolean | undefined;
 }
 
 /**
@@ -83,6 +85,11 @@ export type DiscoverResult =
       status: 'no_discovery';
       runId: number;
       reason: 'all_adapters_failed' | 'empty_results';
+    }
+  | {
+      status: 'company_already_run';
+      companyName: string;
+      priorRun: runRepo.PriorCompanyOutreach;
     };
 
 // ─── Phase A — discovery ─────────────────────────────────────────────────────
@@ -96,6 +103,26 @@ export async function runDiscoverPhase(
   if (!job) {
     logger.warn({ jobId: input.jobId }, 'runDiscoverPhase: job not found');
     return { status: 'job_not_found', jobId: input.jobId };
+  }
+
+  // 1.5. Run-once-per-company guard (batch feedback #1, Dec 2026): if any
+  //      prior run at this company already started outreach, warn-and-block
+  //      BEFORE spending discovery credits or a daily-cap slot. The user
+  //      can override with force (the modal's "Run anyway") — e.g. a big
+  //      company with a genuinely separate team months later.
+  if (!input.force) {
+    const priorRun = await runRepo.findPriorCompanyOutreach(job.companyName);
+    if (priorRun) {
+      logger.info(
+        { jobId: job.id, companyName: job.companyName, priorRunId: priorRun.runId },
+        'discover blocked: company already has outreach (force to override)',
+      );
+      return {
+        status: 'company_already_run',
+        companyName: job.companyName,
+        priorRun,
+      };
+    }
   }
 
   // 2. Atomic cap check + increment (D6). If this fails we exit before

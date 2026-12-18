@@ -80,9 +80,34 @@ function contact(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const DISCOVERY_ONLY_JOB = {
+  jobKey: 'url:https://example.com/discovery-only',
+  runBy: 'manual',
+  status: 'COMPLETED',
+  markedAsInterview: false,
+  lastActivity: '2026-12-01T10:00:00.000Z',
+  company: 'Ghost Co',
+  jobTitle: 'Never Contacted Role',
+  jobUrl: 'https://example.com/discovery-only',
+  runIds: [9],
+  contacts: [
+    contact({
+      contactId: 99,
+      name: 'Unseen Person',
+      selectedForLinkedin: false,
+      selectedForGmail: false,
+      linkedinStatus: 'PENDING',
+      sentiment: null,
+      intentLabel: null,
+      reply: null,
+    }),
+  ],
+};
+
 const ACTIVITY = {
   tabCounts: { allActivity: 1, responses: 1, interviews: 0 },
   jobs: [
+    DISCOVERY_ONLY_JOB,
     {
       jobKey: 'url:https://example.com/job',
       runBy: 'manual',
@@ -139,6 +164,38 @@ describe('MyActivityPage — § 8.8', () => {
   it('shows the automation chip when MCP is configured', async () => {
     renderPage();
     expect(await screen.findByText('Automation on')).toBeInTheDocument();
+  });
+
+  it('hides discovery-only jobs by default; the toggle reveals them (batch feedback #3)', async () => {
+    renderPage();
+    const user = userEvent.setup();
+
+    expect(await screen.findByText('Uplers')).toBeInTheDocument();
+    expect(screen.queryByText('Ghost Co')).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('checkbox', { name: /include runs with no outreach/i }),
+    );
+    expect(screen.getByText('Ghost Co')).toBeInTheDocument();
+  });
+
+  it('expanded jobs list only contacted people, with a count of the rest (batch feedback #2)', async () => {
+    renderPage();
+    const user = userEvent.setup();
+
+    // Expand the Uplers job (it has 2 contacted + we add none uncontacted
+    // there, so also check the discovery-only job's expanded copy).
+    await user.click(await screen.findByText('Uplers'));
+    expect(screen.getByText('Aviskha Kalita')).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('checkbox', { name: /include runs with no outreach/i }),
+    );
+    await user.click(screen.getByText('Ghost Co'));
+    expect(screen.queryByText('Unseen Person')).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/1 contact was discovered but none selected/i),
+    ).toBeInTheDocument();
   });
 
   it('Responses tab shows the job table and expands to recruiter reply cards', async () => {
