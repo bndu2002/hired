@@ -45,6 +45,44 @@ export interface QueueConnectItem {
   readonly runId: number;
   readonly companyName: string;
   readonly jobTitle: string;
+  /** Failed automation attempts at THIS stage in the last 48h (Dec 19
+   *  2026 failure-visibility). ≥2 renders a loud "stuck" badge so a
+   *  broken send never passes for a slow one. */
+  readonly stuckCount?: number | undefined;
+  readonly lastFailureReason?: string | undefined;
+  readonly lastFailureAt?: string | undefined;
+}
+
+const STUCK_WINDOW_MS = 48 * 60 * 60 * 1000;
+
+/** Recent linkedin_action_failed aggregates per contact, for one stage. */
+async function failureInfoByContact(
+  contactIds: readonly number[],
+  kind: 'connect' | 'dm' | 'followup',
+): Promise<
+  Map<number, { stuckCount: number; lastFailureReason: string; lastFailureAt: string }>
+> {
+  const out = new Map<
+    number,
+    { stuckCount: number; lastFailureReason: string; lastFailureAt: string }
+  >();
+  if (contactIds.length === 0) return out;
+  const events = await eventRepo.listByContactsAndTypes(contactIds, [
+    'linkedin_action_failed',
+  ]);
+  const cutoff = Date.now() - STUCK_WINDOW_MS;
+  for (const e of events) {
+    const p = e.payload as { kind?: string; reason?: string };
+    if (p.kind !== kind) continue;
+    if (new Date(e.createdAt).getTime() < cutoff) continue;
+    const prev = out.get(e.contactId);
+    out.set(e.contactId, {
+      stuckCount: (prev?.stuckCount ?? 0) + 1,
+      lastFailureReason: p.reason ?? 'unknown failure',
+      lastFailureAt: new Date(e.createdAt).toISOString(),
+    });
+  }
+  return out;
 }
 
 /** One row in the DM tab. Same as connect, plus the auto-drafted body. */
@@ -92,6 +130,10 @@ async function employerCheckByContact(
  */
 export async function listConnect(): Promise<QueueConnectItem[]> {
   const rows = await contactRepo.listWithJobByLinkedinStatus('CONNECT_DRAFTED');
+  const failures = await failureInfoByContact(
+    rows.map((r) => r.id),
+    'connect',
+  );
   const items: QueueConnectItem[] = [];
   for (const r of rows) {
     if (!r.linkedinUrl) {
@@ -109,6 +151,7 @@ export async function listConnect(): Promise<QueueConnectItem[]> {
       runId: r.runId,
       companyName: r.job.companyName,
       jobTitle: r.job.jobTitle,
+      ...(failures.get(r.id) ?? {}),
     });
   }
   return items;
@@ -161,6 +204,10 @@ export async function listDm(): Promise<QueueDmItem[]> {
 export async function listApprovedDm(): Promise<QueueDmItem[]> {
   const rows = await contactRepo.listWithJobByLinkedinStatus('DM_APPROVED');
   const checks = await employerCheckByContact(rows.map((r) => r.id));
+  const failures = await failureInfoByContact(
+    rows.map((r) => r.id),
+    'dm',
+  );
   const items: QueueDmItem[] = [];
   for (const r of rows) {
     if (!r.linkedinUrl || !r.linkedinDmDraft) {
@@ -180,6 +227,7 @@ export async function listApprovedDm(): Promise<QueueDmItem[]> {
       jobTitle: r.job.jobTitle,
       draft: r.linkedinDmDraft,
       ...(checks.get(r.id) ?? {}),
+      ...(failures.get(r.id) ?? {}),
     });
   }
   return items;

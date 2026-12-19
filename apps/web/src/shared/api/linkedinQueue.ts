@@ -31,6 +31,11 @@ const ConnectItemSchema = z.object({
   runId: z.number(),
   companyName: z.string(),
   jobTitle: z.string(),
+  // Failure-visibility (Dec 19 2026): failed automation attempts at this
+  // stage in the last 48h. ≥2 → loud "stuck" badge on the card.
+  stuckCount: z.number().optional(),
+  lastFailureReason: z.string().optional(),
+  lastFailureAt: z.string().optional(),
 });
 
 const DmItemSchema = ConnectItemSchema.extend({

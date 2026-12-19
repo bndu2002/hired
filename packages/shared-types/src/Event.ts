@@ -91,6 +91,17 @@ export interface EventPayloads {
     /** The current employer parsed from the profile, when one was. */
     profileCompany?: string;
   };
+  /** An automation action attempt FAILED without changing the contact's
+   *  status (retriable error, or the circuit breaker tripped on it). The
+   *  queue UI aggregates these per contact so a stuck profile is loudly
+   *  visible instead of looking merely slow (Dec 19 2026: Ritu's DM
+   *  failed silently for 20 hours). Append-only; never a transition. */
+  linkedin_action_failed: {
+    kind: 'connect' | 'dm' | 'followup';
+    reason: string;
+    outcome: 'retriable' | 'breaker_tripped';
+  };
+
   /** Employer verification FAILED: the contact's current employer on
    *  LinkedIn does not match the job's company (normalized exact match).
    *  No DM is drafted; the contact stays CONNECTED and surfaces in the
