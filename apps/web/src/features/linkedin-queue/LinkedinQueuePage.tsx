@@ -135,6 +135,21 @@ export function LinkedinQueuePage() {
 
 // ─── automation banner ──────────────────────────────────────────────────────
 
+/** Loud when the scheduler has not ticked recently — a sleeping laptop
+ *  froze the whole agent for 17h on Dec 18 while the UI stayed green. */
+function StaleAgentNotice({ lastTickAt }: { readonly lastTickAt: string | null }) {
+  if (!lastTickAt) return null;
+  const ageMs = Date.now() - new Date(lastTickAt).getTime();
+  if (ageMs < 90 * 60 * 1000) return null;
+  const hours = Math.round(ageMs / (60 * 60 * 1000) * 10) / 10;
+  return (
+    <div className="mt-1 rounded border border-red-300 bg-red-50 px-2 py-1 text-xs text-red-900">
+      ⚠ No automation activity for {hours}h — the agent was likely asleep
+      (laptop suspended?). Replies and sends did NOT happen in that window.
+    </div>
+  );
+}
+
 function capLine(status: AutomationStatus): string {
   const c = status.caps.connects;
   const d = status.caps.dms;
@@ -172,6 +187,17 @@ function AutomationBanner({ status }: { readonly status: AutomationStatus }) {
               browser.
             </div>
           )}
+          {status.skipStreak >= 2 && (
+            <div className="mt-1 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900">
+              ⚠ {status.skipStreak} profiles skipped in a row
+              {status.lastSkipReason
+                ? ` (${status.lastSkipReason.slice(0, 120)})`
+                : ''}{' '}
+              — this is the LinkedIn-redesign signature, not normal. The
+              skipped contacts may be perfectly connectable.
+            </div>
+          )}
+          <StaleAgentNotice lastTickAt={status.lastTickAt} />
         </div>
         <Button
           variant="secondary"
@@ -503,6 +529,30 @@ function ContactHeader({
 
 // ─── connect card ───────────────────────────────────────────────────────────
 
+/** Loud per-contact failure strip: ≥2 failed attempts at this stage in
+ *  48h means stuck, not slow (Dec 19 2026 failure-visibility). */
+function StuckNotice({
+  item,
+  action,
+}: {
+  readonly item: QueueConnectItem;
+  readonly action?: React.ReactNode;
+}) {
+  if ((item.stuckCount ?? 0) < 2) return null;
+  return (
+    <div className="mt-2 rounded border border-red-300 bg-red-50 px-2 py-1.5 text-xs text-red-900">
+      <span className="font-semibold">
+        ⚠ Stuck — {item.stuckCount} failed attempts.
+      </span>{' '}
+      {item.lastFailureReason ? item.lastFailureReason.slice(0, 160) : ''}
+      {item.lastFailureAt
+        ? ` (last tried ${new Date(item.lastFailureAt).toLocaleString()})`
+        : ''}
+      {action ? <div className="mt-1.5">{action}</div> : null}
+    </div>
+  );
+}
+
 function ConnectCard({
   item,
   automationOn,
@@ -534,6 +584,31 @@ function ConnectCard({
           <Badge tone="warning">CONNECT_DRAFTED</Badge>
         )}
       </div>
+
+      <StuckNotice
+        item={item}
+        action={
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={markSent.isPending}
+            onClick={() =>
+              markSent.mutate(
+                { contactId: item.contactId, kind: 'connect' },
+                {
+                  onSuccess: () =>
+                    toast('success', `${item.name} marked connect-sent.`),
+                  onError: (err) =>
+                    toast('error', `Mark sent failed: ${err.message}`),
+                },
+              )
+            }
+            title="Use after sending the connection request yourself on LinkedIn — syncs the pipeline past the stuck automation."
+          >
+            I sent it manually
+          </Button>
+        }
+      />
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button
@@ -819,6 +894,34 @@ function ApprovalDmCard({
 
 // ─── approved DM card (queued for the scheduler) ────────────────────────────
 
+/** Sync action for a stuck approved DM the user delivered by hand on
+ *  linkedin.com: records linkedin_dm_sent (manual) so the pipeline moves
+ *  on and the poller tracks the thread for replies. */
+function MarkDmSentManually({ item }: { readonly item: QueueDmItem }) {
+  const markSent = useMarkSent();
+  const { toast } = useToast();
+  return (
+    <Button
+      variant="secondary"
+      size="sm"
+      disabled={markSent.isPending}
+      onClick={() =>
+        markSent.mutate(
+          { contactId: item.contactId, kind: 'dm' },
+          {
+            onSuccess: () =>
+              toast('success', `${item.name} marked DM-sent — poller will pick up the thread.`),
+            onError: (err) => toast('error', `Mark sent failed: ${err.message}`),
+          },
+        )
+      }
+      title="Use after sending the message yourself on LinkedIn — syncs the pipeline past the stuck automation."
+    >
+      I sent it manually
+    </Button>
+  );
+}
+
 function ApprovedDmCard({
   item,
   automationOn,
@@ -853,6 +956,11 @@ function ApprovedDmCard({
           {automationOn ? 'APPROVED — SENDING SOON' : 'APPROVED — PAUSED'}
         </Badge>
       </div>
+
+      <StuckNotice
+        item={item}
+        action={<MarkDmSentManually item={item} />}
+      />
 
       <pre className="mt-3 whitespace-pre-wrap rounded-md border border-slate-100 bg-slate-50 p-3 font-sans text-sm leading-relaxed text-slate-700">
         {item.draft}

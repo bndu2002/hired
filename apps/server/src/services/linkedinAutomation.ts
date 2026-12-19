@@ -33,6 +33,7 @@ import {
   startOfLocalWeekMonday,
   type SendWindow,
 } from '../core/automationWindows.js';
+import { makeEvent } from '../core/events.js';
 import * as eventRepo from '../db/repositories/event.repo.js';
 import * as settingRepo from '../db/repositories/setting.repo.js';
 import { logger } from '../logger.js';
@@ -147,6 +148,13 @@ export interface AutomationStatus {
   readonly failureStreak: number;
   /** The last failure's reason while a streak is active; null otherwise. */
   readonly lastFailureReason: string | null;
+  /** Consecutive skipped_permanent outcomes — the silent-queue-drain
+   *  signal (Dec 2026 LinkedIn redesign incidents). */
+  readonly skipStreak: number;
+  readonly lastSkipReason: string | null;
+  /** ISO time of the last scheduler tick; null since process start. The
+   *  UI shows an offline banner when this goes stale (laptop sleep). */
+  readonly lastTickAt: string | null;
   readonly caps: {
     readonly connects: CapUsage;
     readonly dms: CapUsage;
@@ -166,6 +174,15 @@ export class LinkedInAutomationScheduler {
   private ticking = false;
   private failureStreak = 0;
   private lastFailureReason: string | null = null;
+  /** Consecutive skipped_permanent action outcomes. Skips are "successful"
+   *  ticks, so the failure streak never sees them — but 4 profiles skipped
+   *  in a row was exactly how the Dec 2026 LinkedIn-redesign incidents
+   *  drained the queue silently. Surfaced as its own banner. */
+  private skipStreak = 0;
+  private lastSkipReason: string | null = null;
+  /** When the scheduler last ran a tick — the UI's "agent is alive" signal
+   *  (laptop sleep froze everything for 17h on Dec 18 with a green UI). */
+  private lastTickAt: Date | null = null;
 
   constructor(deps?: Partial<SchedulerDeps>) {
     this.deps = { ...defaultDeps(), ...deps };
@@ -271,6 +288,32 @@ export class LinkedInAutomationScheduler {
   }
 
   /** Count a failed action attempt toward the visible streak. */
+  /** Persist a failed attempt on the contact's event log so the queue UI
+   *  can show "stuck" with the reason instead of looking merely slow.
+   *  Best-effort: a logging failure must never fail the tick. */
+  private async appendFailureEvent(
+    contactId: number,
+    kind: AutomationActionKind,
+    outcome: ClassifiedOutcome,
+  ): Promise<void> {
+    try {
+      await eventRepo.append(
+        contactId,
+        makeEvent('linkedin_action_failed', {
+          kind,
+          reason: outcome.reason,
+          outcome:
+            outcome.outcome === 'retriable' ? 'retriable' : 'breaker_tripped',
+        }),
+      );
+    } catch (err) {
+      logger.warn(
+        { err, contactId },
+        'linkedin automation: could not persist linkedin_action_failed event',
+      );
+    }
+  }
+
   private recordFailure(reason: string): void {
     this.failureStreak += 1;
     this.lastFailureReason = reason;
@@ -335,6 +378,9 @@ export class LinkedInAutomationScheduler {
       running: !this.stopped,
       failureStreak: this.failureStreak,
       lastFailureReason: this.failureStreak > 0 ? this.lastFailureReason : null,
+      skipStreak: this.skipStreak,
+      lastSkipReason: this.skipStreak > 0 ? this.lastSkipReason : null,
+      lastTickAt: this.lastTickAt ? this.lastTickAt.toISOString() : null,
       caps: { connects, dms, followups },
     };
   }
@@ -364,6 +410,7 @@ export class LinkedInAutomationScheduler {
    * Exposed for tests; production goes through `tryRunOnce()`.
    */
   async runOnce(): Promise<TickResult> {
+    this.lastTickAt = this.now();
     if (!(await this.isEnabled())) {
       return { kind: 'disabled', nextDelayMs: DELAY_DISABLED_MS };
     }
@@ -410,12 +457,14 @@ export class LinkedInAutomationScheduler {
 
       if (outcome.outcome === 'checkpoint' || outcome.outcome === 'outcome_unknown') {
         const reason = `${action.kind} for contact ${action.contactId}: [${outcome.outcome}] ${outcome.reason}`;
+        await this.appendFailureEvent(action.contactId, action.kind, outcome);
         await this.tripBreaker(reason);
         return { kind: 'breaker_tripped', reason, nextDelayMs: DELAY_DISABLED_MS };
       }
 
       if (outcome.outcome === 'retriable') {
         this.recordFailure(outcome.reason);
+        await this.appendFailureEvent(action.contactId, action.kind, outcome);
         logger.warn(
           {
             kind: action.kind,
@@ -428,6 +477,19 @@ export class LinkedInAutomationScheduler {
       } else {
         this.failureStreak = 0;
         this.lastFailureReason = null;
+        if (outcome.outcome === 'skipped_permanent') {
+          this.skipStreak += 1;
+          this.lastSkipReason = outcome.reason;
+          if (this.skipStreak >= 2) {
+            logger.warn(
+              { skipStreak: this.skipStreak, reason: outcome.reason },
+              'linkedin automation: consecutive permanent skips — possible LinkedIn UI change',
+            );
+          }
+        } else {
+          this.skipStreak = 0;
+          this.lastSkipReason = null;
+        }
         logger.info(
           { kind: action.kind, contactId: action.contactId, outcome: outcome.outcome },
           'linkedin automation: action executed',
