@@ -531,10 +531,19 @@ export class LinkedInMcp {
     );
   }
 
-  /** Read a profile (acceptance detection: connection degree / Connect state). */
-  async getPersonProfile(linkedinUsername: string): Promise<LooseObject> {
+  /** Read a profile (acceptance detection: connection degree / Connect state).
+   *  Pass `sections` (e.g. 'experience') for detail pages — used by employer
+   *  verification to read the contact's CURRENT employer from LinkedIn
+   *  itself rather than trusting discovery's web-search claim. */
+  async getPersonProfile(
+    linkedinUsername: string,
+    sections?: string,
+  ): Promise<LooseObject> {
     return LooseObjectSchema.parse(
-      await this.call('get_person_profile', { linkedin_username: linkedinUsername }),
+      await this.call('get_person_profile', {
+        linkedin_username: linkedinUsername,
+        ...(sections ? { sections } : {}),
+      }),
     );
   }
 

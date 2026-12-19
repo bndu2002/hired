@@ -30,6 +30,7 @@ import type {
   PreviousContact,
 } from '@hired/types';
 import { companyNameToDomain } from '../core/companyDomain.js';
+import { companiesMatch } from '../core/employerVerification.js';
 import { splitName } from '../core/nameSplit.js';
 import type { Contact } from '../db/repositories/contact.repo.js';
 import {
@@ -84,7 +85,10 @@ export type DiscoverResult =
   | {
       status: 'no_discovery';
       runId: number;
-      reason: 'all_adapters_failed' | 'empty_results';
+      reason:
+        | 'all_adapters_failed'
+        | 'empty_results'
+        | 'all_candidates_wrong_employer';
     }
   | {
       status: 'company_already_run';
@@ -182,11 +186,44 @@ export async function runDiscoverPhase(
       return { status: 'no_discovery', runId: run.id, reason: 'empty_results' };
     }
 
+    // 4.5 Employer gate at discovery (Dec 19 2026, Sathya incident): when
+    //     the source states the candidate's current employer, it must be
+    //     the job's company under normalized EXACT match — "Andersen Lab"
+    //     is not "Andersen". Candidates without a stated employer pass
+    //     through; the profile-read gate at DM-draft time is the hard
+    //     backstop for those.
+    const rejectedWrongEmployer = discovery.result.filter(
+      (c) => c.currentCompany && !companiesMatch(c.currentCompany, job.companyName),
+    );
+    const candidates = discovery.result.filter(
+      (c) => !rejectedWrongEmployer.includes(c),
+    );
+    if (rejectedWrongEmployer.length > 0) {
+      logger.warn(
+        {
+          runId: run.id,
+          jobCompany: job.companyName,
+          rejected: rejectedWrongEmployer.map((c) => ({
+            name: c.name,
+            statedEmployer: c.currentCompany,
+          })),
+        },
+        'discovery: dropped candidates whose stated employer is a different company',
+      );
+      if (candidates.length === 0) {
+        return {
+          status: 'no_discovery',
+          runId: run.id,
+          reason: 'all_candidates_wrong_employer',
+        };
+      }
+    }
+
     // 5. Cross-run dedup lookup. Done BEFORE insert so we're asking: "which
     //    of these candidates have we actually reached out to in a prior run?"
     //    The repo query filters out PENDING-only rows (discovered-never-sent),
     //    so just-discovered-again counts as fresh.
-    const candidateUrls = discovery.result
+    const candidateUrls = candidates
       .map((c) => c.linkedinUrl)
       .filter((url): url is string => Boolean(url));
     const previouslyContactedByUrl =
@@ -195,7 +232,7 @@ export async function runDiscoverPhase(
     // 6. Insert the contact rows in bulk.
     const contacts = await contactRepo.createMany(
       run.id,
-      discovery.result.slice(0, MAX_CONTACTS_PER_RUN).map((c) => {
+      candidates.slice(0, MAX_CONTACTS_PER_RUN).map((c) => {
         const input: contactRepo.CreateContactInput = {
           name: c.name,
           discoveredVia: discovery.via,

@@ -26,11 +26,13 @@ import {
   type AutomationStatus,
 } from '../../shared/api/linkedinAutomation.js';
 import {
+  useDraftAnyway,
   useLinkedinQueue,
   useMarkSent,
   useMarkSkipped,
   type FollowupItem,
   type MarkSentKind,
+  type NeedsReviewItem,
   type QueueConnectItem,
   type QueueDmItem,
 } from '../../shared/api/linkedinQueue.js';
@@ -72,7 +74,8 @@ export function LinkedinQueuePage() {
   const connectCount = queueQuery.data?.connect.length ?? 0;
   const dmCount =
     (queueQuery.data?.dm.length ?? 0) +
-    (queueQuery.data?.approvedDm.length ?? 0);
+    (queueQuery.data?.approvedDm.length ?? 0) +
+    (queueQuery.data?.needsReview.length ?? 0);
   const followupCount =
     (queueQuery.data?.followupDrafts.length ?? 0) +
     (queueQuery.data?.approvedFollowups.length ?? 0);
@@ -115,6 +118,7 @@ export function LinkedinQueuePage() {
         <DmList
           items={queueQuery.data?.dm ?? []}
           approvedItems={queueQuery.data?.approvedDm ?? []}
+          needsReview={queueQuery.data?.needsReview ?? []}
           automationOn={automationOn}
           resumeConfigured={status?.resumeConfigured === true}
         />
@@ -350,15 +354,21 @@ function ConnectList({
 function DmList({
   items,
   approvedItems,
+  needsReview,
   automationOn,
   resumeConfigured,
 }: {
   readonly items: readonly QueueDmItem[];
   readonly approvedItems: readonly QueueDmItem[];
+  readonly needsReview: readonly NeedsReviewItem[];
   readonly automationOn: boolean;
   readonly resumeConfigured: boolean;
 }) {
-  if (items.length === 0 && approvedItems.length === 0) {
+  if (
+    items.length === 0 &&
+    approvedItems.length === 0 &&
+    needsReview.length === 0
+  ) {
     return (
       <EmptyState
         title="No DMs ready to send"
@@ -368,6 +378,20 @@ function DmList({
   }
   return (
     <div className="space-y-6">
+      {needsReview.length > 0 && (
+        <section>
+          <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-amber-700">
+            Needs review — employer mismatch
+          </h2>
+          <ul className="space-y-3">
+            {needsReview.map((item) => (
+              <li key={item.contactId}>
+                <NeedsReviewCard item={item} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {items.length > 0 && (
         <ul className="space-y-3">
           {items.map((item) => (
@@ -558,6 +582,90 @@ function ConnectCard({
 
 // ─── approval DM card (automation mode) ─────────────────────────────────────
 
+/** A CONNECTED contact whose DM draft was blocked: their LinkedIn profile
+ *  names a different current employer than the job's company. The user
+ *  decides — message them anyway, or skip (no DM, contact → SKIPPED). */
+function NeedsReviewCard({ item }: { readonly item: NeedsReviewItem }) {
+  const draftAnyway = useDraftAnyway();
+  const markSkipped = useMarkSkipped();
+  const { toast } = useToast();
+
+  return (
+    <div className="rounded-lg border border-amber-300 bg-amber-50 p-4">
+      <div className="flex items-start gap-3">
+        <AlertCircle
+          className="mt-0.5 h-5 w-5 shrink-0 text-amber-500"
+          aria-hidden="true"
+        />
+        <ContactHeader
+          name={item.name}
+          title={item.title}
+          companyName={item.companyName}
+          jobTitle={item.jobTitle}
+        />
+        <Badge tone="warning">EMPLOYER MISMATCH</Badge>
+      </div>
+      <p className="mt-3 text-sm text-amber-900">
+        Their LinkedIn profile says they currently work at{' '}
+        <strong>{item.profileCompany}</strong>
+        {item.allCurrent.length > 1
+          ? ` (also: ${item.allCurrent.slice(1).join(', ')})`
+          : ''}
+        , but this job is at <strong>{item.companyName}</strong>. No DM was
+        drafted — asking the wrong person for a referral is how the Sathya
+        mix-up happened.
+      </p>
+      <div className="mt-3 flex items-center gap-2">
+        <Button
+          variant="secondary"
+          disabled={draftAnyway.isPending}
+          onClick={() => {
+            draftAnyway.mutate(
+              { contactId: item.contactId },
+              {
+                onSuccess: () =>
+                  toast('success', `Draft created for ${item.name} — review it below.`),
+                onError: (err) =>
+                  toast('error', `Draft failed: ${err.message}`),
+              },
+            );
+          }}
+        >
+          {draftAnyway.isPending ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : null}
+          Draft anyway
+        </Button>
+        <Button
+          variant="ghost"
+          disabled={markSkipped.isPending}
+          onClick={() => {
+            markSkipped.mutate(
+              { contactId: item.contactId, kind: 'dm' },
+              {
+                onSuccess: () => toast('info', `${item.name} skipped.`),
+                onError: (err) => toast('error', `Skip failed: ${err.message}`),
+              },
+            );
+          }}
+        >
+          <Ban className="h-4 w-4" aria-hidden="true" />
+          Skip — wrong person
+        </Button>
+        <a
+          href={item.linkedinUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="ml-auto inline-flex items-center gap-1 text-xs font-medium text-amber-800 hover:underline"
+        >
+          Check profile
+          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+        </a>
+      </div>
+    </div>
+  );
+}
+
 function ApprovalDmCard({
   item,
   resumeConfigured,
@@ -591,6 +699,22 @@ function ApprovalDmCard({
         />
         <Badge tone="info">AWAITING APPROVAL</Badge>
       </div>
+
+      {item.employerCheck === 'verified' && (
+        <p className="mt-2 text-xs text-emerald-700">
+          ✓ Employer verified — their profile names {item.profileCompany ?? item.companyName} as current employer.
+        </p>
+      )}
+      {item.employerCheck === 'unverifiable' && (
+        <p className="mt-2 text-xs text-amber-700">
+          ⚠ Employer not verified — their profile gave nothing parseable. Double-check they actually work at {item.companyName} before approving.
+        </p>
+      )}
+      {item.employerCheck === 'override' && (
+        <p className="mt-2 text-xs text-amber-700">
+          ⚠ You overrode an employer mismatch for this contact — their profile names a different current employer than {item.companyName}.
+        </p>
+      )}
 
       {/* Editable draft — what you approve is exactly what sends. */}
       <textarea

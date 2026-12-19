@@ -35,6 +35,17 @@ const ConnectItemSchema = z.object({
 
 const DmItemSchema = ConnectItemSchema.extend({
   draft: z.string(),
+  // Employer verification verdict at draft time (Dec 19 2026). Absent on
+  // drafts older than the feature.
+  employerCheck: z.enum(['verified', 'unverifiable', 'override']).optional(),
+  profileCompany: z.string().optional(),
+});
+
+// A CONNECTED contact whose DM draft was blocked: LinkedIn's experience
+// section names a different current employer than the job's company.
+const NeedsReviewItemSchema = ConnectItemSchema.extend({
+  profileCompany: z.string(),
+  allCurrent: z.array(z.string()).default([]),
 });
 
 const FollowupItemSchema = ConnectItemSchema.extend({
@@ -51,9 +62,12 @@ const QueueResponseSchema = z.object({
   // Follow-ups (§ 8.7): drafts awaiting the human gate / approved + queued.
   followupDrafts: z.array(FollowupItemSchema).default([]),
   approvedFollowups: z.array(FollowupItemSchema).default([]),
+  // Employer-mismatch contacts awaiting the user's call (Dec 19 2026).
+  needsReview: z.array(NeedsReviewItemSchema).default([]),
 });
 
 export type FollowupItem = z.infer<typeof FollowupItemSchema>;
+export type NeedsReviewItem = z.infer<typeof NeedsReviewItemSchema>;
 
 export type QueueConnectItem = z.infer<typeof ConnectItemSchema>;
 export type QueueDmItem = z.infer<typeof DmItemSchema>;
@@ -162,6 +176,37 @@ export function useMarkSent(): UseMutationResult<
         }
         throw err;
       }
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: linkedinQueueKeys.all });
+    },
+  });
+}
+
+// ─── draft-anyway (employer-mismatch override) ──────────────────────────────
+
+const DraftAnywayOkSchema = z.object({
+  contactId: z.number(),
+  renderedBody: z.string(),
+});
+
+export type DraftAnywayOk = z.infer<typeof DraftAnywayOkSchema>;
+
+/** Override a recorded employer mismatch: draft the DM anyway. The draft
+ *  lands in the DM tab flagged 'override'. */
+export function useDraftAnyway(): UseMutationResult<
+  DraftAnywayOk,
+  Error,
+  { contactId: number }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (input) => {
+      const raw = await apiFetch<unknown>('/api/linkedin-queue/draft-anyway', {
+        method: 'POST',
+        body: input,
+      });
+      return DraftAnywayOkSchema.parse(raw);
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: linkedinQueueKeys.all });

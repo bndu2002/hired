@@ -255,10 +255,8 @@ describe('nextLinkedinStatus — happy path transitions', () => {
     );
   });
 
-  it('CONNECTED + queue_skipped(dm) throws (no DM has been drafted yet)', () => {
-    expect(() =>
-      nextLinkedinStatus('CONNECTED', queueSkipped('dm')),
-    ).toThrow(/illegal transition/);
+  it('CONNECTED + queue_skipped(dm) → SKIPPED (employer-mismatch decline, Dec 19 2026)', () => {
+    expect(nextLinkedinStatus('CONNECTED', queueSkipped('dm'))).toBe('SKIPPED');
   });
 
   it('DM_SENT + queue_skipped(dm) throws (we already sent, nothing to skip)', () => {

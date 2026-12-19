@@ -108,14 +108,24 @@ devRouter.get('/mcp/profile', async (req, res, next) => {
       res.status(409).json({ error: 'mcp_not_configured' });
       return;
     }
-    const profile = await mcp.getPersonProfile(username.data);
+    const sections =
+      typeof req.query['sections'] === 'string' && req.query['sections']
+        ? req.query['sections']
+        : undefined;
+    const profile = await mcp.getPersonProfile(username.data, sections);
     const text = getSection(profile, 'main_profile');
+    const sectionHeads: Record<string, string[]> = {};
+    const all = (profile as { sections?: Record<string, string> }).sections ?? {};
+    for (const [name, body] of Object.entries(all)) {
+      if (name !== 'main_profile' && typeof body === 'string') {
+        sectionHeads[name] = body.split('\n').slice(0, 60);
+      }
+    }
     res.json({
       degreeParsed: text ? parseProfileDegree(text) : null,
       mainProfileHead: text ? text.split('\n').slice(0, 40) : null,
-      sectionNames: Object.keys(
-        (profile as { sections?: Record<string, string> }).sections ?? {},
-      ),
+      sectionNames: Object.keys(all),
+      sectionHeads,
     });
   } catch (err) {
     next(err);
@@ -186,6 +196,43 @@ devRouter.post('/mcp/attach', async (req, res, next) => {
       parsed.data.filePath,
     );
     logger.info({ result }, 'dev: attachment probe result');
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/dev/mcp/reply { threadId, message } — send an operator-approved
+ * text into an existing conversation. Approval-gate note: this probe is only
+ * ever called with text the user approved verbatim in chat (e.g. the Dec 19
+ * Sathya apology); it is not wired to any automation.
+ */
+const replyProbeSchema = z.object({
+  threadId: z.string().min(1),
+  message: z.string().min(1).max(8000),
+});
+
+devRouter.post('/mcp/reply', async (req, res, next) => {
+  try {
+    const parsed = replyProbeSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res
+        .status(400)
+        .json({ error: 'invalid_payload', details: parsed.error.flatten() });
+      return;
+    }
+    const { getLinkedInMcp } = await import('../services/linkedinMcp.js');
+    const mcp = getLinkedInMcp();
+    if (!mcp) {
+      res.status(409).json({ error: 'mcp_not_configured' });
+      return;
+    }
+    const result = await mcp.replyToConversation(
+      parsed.data.threadId,
+      parsed.data.message,
+    );
+    logger.info({ result }, 'dev: reply probe result');
     res.json(result);
   } catch (err) {
     next(err);
