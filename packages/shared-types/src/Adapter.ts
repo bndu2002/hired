@@ -27,6 +27,12 @@ export interface CandidateContact {
   linkedinUrl?: string;
   /** Free-form tenure or recency hint, e.g. "2y at Appscrip". */
   tenureHint?: string;
+  /** The person's CURRENT employer exactly as the source states it
+   *  (Dec 19 2026, Sathya incident). The orchestrator drops candidates
+   *  whose stated employer is a different company than the job's —
+   *  "Andersen Lab" is not "Andersen". Optional: older adapters and
+   *  sources that omit it are let through to the profile-read gate. */
+  currentCompany?: string;
   /** Name of the adapter that produced this result (for telemetry). */
   rawSource: string;
 }

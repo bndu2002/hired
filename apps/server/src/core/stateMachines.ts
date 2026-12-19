@@ -147,6 +147,10 @@ const LINKEDIN_DM_SKIP_FROM: ReadonlySet<LinkedinStatus> = new Set([
   'DM_DRAFTED',
   // Un-approve / cancel before the scheduler sends (phase-8.6, design.md § 6).
   'DM_APPROVED',
+  // Employer-mismatch decline (Dec 19 2026): verification blocked the DM
+  // draft while the contact sat CONNECTED; the user chose not to message
+  // this person at all.
+  'CONNECTED',
 ]);
 const LINKEDIN_CONNECT_SKIP_FROM: ReadonlySet<LinkedinStatus> = new Set([
   'CONNECT_DRAFTED',

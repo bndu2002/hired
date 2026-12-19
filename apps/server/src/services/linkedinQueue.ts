@@ -50,6 +50,36 @@ export interface QueueConnectItem {
 /** One row in the DM tab. Same as connect, plus the auto-drafted body. */
 export interface QueueDmItem extends QueueConnectItem {
   readonly draft: string;
+  /** Employer verification verdict recorded at draft time (Dec 19 2026).
+   *  Absent on drafts older than the feature. */
+  readonly employerCheck?: 'verified' | 'unverifiable' | 'override' | undefined;
+  readonly profileCompany?: string | undefined;
+}
+
+/** Latest linkedin_dm_drafted payload per contact → employer-check fields. */
+async function employerCheckByContact(
+  contactIds: readonly number[],
+): Promise<Map<number, { employerCheck?: QueueDmItem['employerCheck']; profileCompany?: string }>> {
+  const out = new Map<
+    number,
+    { employerCheck?: QueueDmItem['employerCheck']; profileCompany?: string }
+  >();
+  if (contactIds.length === 0) return out;
+  const events = await eventRepo.listByContactsAndTypes(contactIds, [
+    'linkedin_dm_drafted',
+  ]);
+  for (const e of events) {
+    // ascending order — later rows overwrite, so the latest draft wins
+    const p = e.payload as {
+      employerCheck?: QueueDmItem['employerCheck'];
+      profileCompany?: string;
+    };
+    out.set(e.contactId, {
+      ...(p.employerCheck !== undefined ? { employerCheck: p.employerCheck } : {}),
+      ...(p.profileCompany !== undefined ? { profileCompany: p.profileCompany } : {}),
+    });
+  }
+  return out;
 }
 
 // ─── reads ──────────────────────────────────────────────────────────────────
@@ -91,6 +121,7 @@ export async function listConnect(): Promise<QueueConnectItem[]> {
  */
 export async function listDm(): Promise<QueueDmItem[]> {
   const rows = await contactRepo.listWithJobByLinkedinStatus('DM_DRAFTED');
+  const checks = await employerCheckByContact(rows.map((r) => r.id));
   const items: QueueDmItem[] = [];
   for (const r of rows) {
     if (!r.linkedinUrl) {
@@ -116,6 +147,7 @@ export async function listDm(): Promise<QueueDmItem[]> {
       companyName: r.job.companyName,
       jobTitle: r.job.jobTitle,
       draft: r.linkedinDmDraft,
+      ...(checks.get(r.id) ?? {}),
     });
   }
   return items;
@@ -128,6 +160,7 @@ export async function listDm(): Promise<QueueDmItem[]> {
  */
 export async function listApprovedDm(): Promise<QueueDmItem[]> {
   const rows = await contactRepo.listWithJobByLinkedinStatus('DM_APPROVED');
+  const checks = await employerCheckByContact(rows.map((r) => r.id));
   const items: QueueDmItem[] = [];
   for (const r of rows) {
     if (!r.linkedinUrl || !r.linkedinDmDraft) {
@@ -146,12 +179,84 @@ export async function listApprovedDm(): Promise<QueueDmItem[]> {
       companyName: r.job.companyName,
       jobTitle: r.job.jobTitle,
       draft: r.linkedinDmDraft,
+      ...(checks.get(r.id) ?? {}),
     });
   }
   return items;
 }
 
 // ─── mark-sent ──────────────────────────────────────────────────────────────
+
+/** One row in the Needs-review list: a CONNECTED contact whose DM draft
+ *  was blocked because LinkedIn's experience section names a different
+ *  current employer than the job's company (Dec 19 2026). */
+export interface QueueNeedsReviewItem extends QueueConnectItem {
+  readonly profileCompany: string;
+  readonly allCurrent: readonly string[];
+}
+
+/** CONNECTED contacts with a recorded employer mismatch awaiting the
+ *  user's call: Draft anyway (override) or Skip (decline). */
+export async function listNeedsReview(): Promise<QueueNeedsReviewItem[]> {
+  const rows = await contactRepo.listWithJobByLinkedinStatus('CONNECTED');
+  if (rows.length === 0) return [];
+  const events = await eventRepo.listByContactsAndTypes(
+    rows.map((r) => r.id),
+    ['employer_mismatch'],
+  );
+  const latestByContact = new Map<number, (typeof events)[number]>();
+  for (const e of events) latestByContact.set(e.contactId, e); // ordered asc
+  const items: QueueNeedsReviewItem[] = [];
+  for (const r of rows) {
+    const e = latestByContact.get(r.id);
+    if (!e || !r.linkedinUrl) continue;
+    const payload = e.payload as {
+      profileCompany?: string;
+      allCurrent?: string[];
+    };
+    items.push({
+      contactId: r.id,
+      name: r.name,
+      title: r.title,
+      linkedinUrl: r.linkedinUrl,
+      runId: r.runId,
+      companyName: r.job.companyName,
+      jobTitle: r.job.jobTitle,
+      profileCompany: payload.profileCompany ?? 'unknown',
+      allCurrent: payload.allCurrent ?? [],
+    });
+  }
+  return items;
+}
+
+export type DraftAnywayResult =
+  | { status: 'ok'; contactId: number; renderedBody: string }
+  | { status: 'contact_not_found'; contactId: number }
+  | { status: 'illegal_state'; contactId: number; currentStatus: LinkedinStatus }
+  | { status: 'draft_failed'; contactId: number; reason: string };
+
+/** User overrode a recorded employer mismatch: draft the DM anyway. The
+ *  draft event carries employerCheck:'override' so the approval card can
+ *  show the decision was conscious. */
+export async function draftAnyway(contactId: number): Promise<DraftAnywayResult> {
+  const contact = await contactRepo.getById(contactId);
+  if (!contact) return { status: 'contact_not_found', contactId };
+  if (contact.linkedinStatus !== 'CONNECTED') {
+    return {
+      status: 'illegal_state',
+      contactId,
+      currentStatus: contact.linkedinStatus,
+    };
+  }
+  const { autoDraftDmForContact } = await import('./dmDraftRenderer.js');
+  const outcome = await autoDraftDmForContact(contact, {
+    skipEmployerCheck: true,
+  });
+  if (outcome.status === 'drafted') {
+    return { status: 'ok', contactId, renderedBody: outcome.renderedBody };
+  }
+  return { status: 'draft_failed', contactId, reason: outcome.skipReason };
+}
 
 export type MarkSentKind = 'connect' | 'dm';
 

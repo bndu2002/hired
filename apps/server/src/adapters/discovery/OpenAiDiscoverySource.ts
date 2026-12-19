@@ -72,6 +72,7 @@ const ProfilesResponseSchema = z.object({
       role: z.string().optional().default(''),
       location: z.string().optional().default(''),
       linkedin_url: z.string(),
+      current_company: z.string().optional().default(''),
     }),
   ),
   search_notes: z.string().optional().default(''),
@@ -277,7 +278,7 @@ function buildUserPrompt(input: {
 }): string {
   const rolesList = input.roles.join(', ');
   const geoClause = input.country ? ` in ${input.country}` : '';
-  return `Find ${input.limit} public LinkedIn profiles of people working at ${input.companyName}${geoClause}. Target these roles (any one is fine): ${rolesList}. Return their names, roles, locations, and linkedin.com/in/ profile URLs.`;
+  return `Find ${input.limit} public LinkedIn profiles of people whose CURRENT employer is exactly "${input.companyName}"${geoClause}. CRITICAL: similarly-named companies are DIFFERENT companies — someone at "${input.companyName} Lab", "${input.companyName} Labs", "${input.companyName} Consulting" or any other variant does NOT count; exclude them. Target these roles (any one is fine): ${rolesList}. Return their names, roles, locations, linkedin.com/in/ profile URLs, and current_company (the employer name exactly as their profile or source states it).`;
 }
 
 // ─── the adapter ─────────────────────────────────────────────────────────────
@@ -428,6 +429,7 @@ export class OpenAiDiscoverySource implements DiscoverySource {
             name: p.name,
             title: p.role,
             linkedinUrl: p.linkedin_url,
+            ...(p.current_company ? { currentCompany: p.current_company } : {}),
             rawSource: this.name,
           }))
       : profileUrls.map<CandidateContact>((url) => ({

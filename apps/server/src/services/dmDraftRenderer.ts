@@ -39,8 +39,12 @@ import {
   nextLinkedinStatus,
 } from '../core/stateMachines.js';
 import { render, UnresolvedTemplateVarsError } from '../core/templating.js';
+import { checkEmployer } from '../core/employerVerification.js';
+import { getSection } from '../core/linkedinMcpParsers.js';
+import { extractLinkedInSlug } from '../core/linkedinNotificationParser.js';
 import type { LinkedinStatus } from '@hired/types';
 import { logger } from '../logger.js';
+import { getLinkedInMcp } from './linkedinMcp.js';
 import { SETTING_KEYS } from './settingsSeeder.js';
 
 // ─── public type ────────────────────────────────────────────────────────────
@@ -74,6 +78,11 @@ export type DmDraftOutcome =
  */
 export async function autoDraftDmForContact(
   contact: Contact,
+  options?: {
+    /** User explicitly drafted past a recorded employer mismatch
+     *  ("Draft anyway" in the queue's needs-review list). */
+    readonly skipEmployerCheck?: boolean;
+  },
 ): Promise<DmDraftOutcome> {
   // 1. Resolve the Job that owns this contact's Run — we need
   //    { companyName, jobTitle, jobUrl } for template variables. Two
@@ -94,6 +103,81 @@ export async function autoDraftDmForContact(
       'auto DM draft: job not found for run — skipping',
     );
     return { status: 'skipped', skipReason: 'job_not_found' };
+  }
+
+  // 1.5 Employer verification (Dec 19 2026, the Sathya incident): before
+  //     any message-bearing content exists, LinkedIn's own experience
+  //     section must name the job's company as the contact's CURRENT
+  //     employer. Discovery's web-search claim is never trusted for this.
+  //     Mismatch → no draft, an employer_mismatch event, and the contact
+  //     stays CONNECTED surfacing in the queue's needs-review list.
+  //     Unverifiable (MCP down, no username, nothing parseable) → draft
+  //     proceeds flagged 'unverifiable': availability must not stall the
+  //     pipeline, and the approval card shows the flag so the user is the
+  //     final gate either way.
+  let employerCheck: 'verified' | 'unverifiable' | 'override' = 'unverifiable';
+  let profileCompany: string | undefined;
+  if (options?.skipEmployerCheck) {
+    employerCheck = 'override';
+  } else {
+    // Re-entry guard: a recorded mismatch awaits the user's decision. The
+    // reconciler rescans CONNECTED-without-draft contacts every pass and
+    // must not re-read the profile (an MCP page load) each time.
+    const prior = await eventRepo.listByContactsAndTypes(
+      [contact.id],
+      ['employer_mismatch'],
+    );
+    if (prior.length > 0) {
+      return {
+        status: 'skipped',
+        skipReason: 'employer_mismatch_pending_review',
+      };
+    }
+    const username = contact.linkedinUrl
+      ? extractLinkedInSlug(contact.linkedinUrl)
+      : null;
+    const mcp = getLinkedInMcp();
+    if (mcp && username) {
+      try {
+        const profile = await mcp.getPersonProfile(username, 'experience');
+        const expText = getSection(profile, 'experience');
+        if (expText) {
+          const result = checkEmployer(expText, job.companyName);
+          if (result.verdict === 'mismatch') {
+            await eventRepo.append(
+              contact.id,
+              makeEvent('employer_mismatch', {
+                profileCompany: result.profileCompany,
+                jobCompany: job.companyName,
+                allCurrent: [...result.allCurrent],
+                via: 'linkedin_experience',
+              }),
+            );
+            logger.warn(
+              {
+                contactId: contact.id,
+                profileCompany: result.profileCompany,
+                jobCompany: job.companyName,
+              },
+              'auto DM draft: employer mismatch — draft blocked, needs review',
+            );
+            return {
+              status: 'skipped',
+              skipReason: `employer_mismatch: profile says "${result.profileCompany}", job is at "${job.companyName}"`,
+            };
+          }
+          if (result.verdict === 'verified') {
+            employerCheck = 'verified';
+            profileCompany = result.profileCompany;
+          }
+        }
+      } catch (err) {
+        logger.warn(
+          { err, contactId: contact.id },
+          'auto DM draft: employer verification read failed — drafting flagged unverifiable',
+        );
+      }
+    }
   }
 
   // 2. Pull the DM template. If missing (settings not seeded, user
@@ -154,7 +238,11 @@ export async function autoDraftDmForContact(
   // 4. State machine: CONNECTED + linkedin_dm_drafted → DM_DRAFTED. If the
   //    contact somehow isn't CONNECTED anymore (reconciler read it fresh
   //    just now, so it should be — but defensive), bail safely.
-  const dmEvent = makeEvent('linkedin_dm_drafted', { renderedBody });
+  const dmEvent = makeEvent('linkedin_dm_drafted', {
+    renderedBody,
+    employerCheck,
+    ...(profileCompany !== undefined ? { profileCompany } : {}),
+  });
   if (!canApplyLinkedinEvent('CONNECTED', dmEvent)) {
     logger.error(
       { contactId: contact.id, currentStatus: contact.linkedinStatus },

@@ -82,6 +82,25 @@ export interface EventPayloads {
   };
   linkedin_dm_drafted: {
     renderedBody: string;
+    /** Employer verification outcome at draft time (Dec 19 2026, Sathya
+     *  incident): 'verified' — LinkedIn experience names the job's
+     *  company; 'unverifiable' — profile gave nothing parseable / MCP
+     *  unavailable (draft proceeds, flagged); 'override' — user drafted
+     *  past a recorded mismatch. */
+    employerCheck?: 'verified' | 'unverifiable' | 'override';
+    /** The current employer parsed from the profile, when one was. */
+    profileCompany?: string;
+  };
+  /** Employer verification FAILED: the contact's current employer on
+   *  LinkedIn does not match the job's company (normalized exact match).
+   *  No DM is drafted; the contact stays CONNECTED and surfaces in the
+   *  queue's needs-review list until the user overrides or skips. */
+  employer_mismatch: {
+    profileCompany: string;
+    jobCompany: string;
+    /** Every current employer parsed, newest first. */
+    allCurrent: string[];
+    via: 'linkedin_experience';
   };
   /** The D11 human gate: the user approved this exact text for sending.
    *  The scheduler sends ONLY what an approval event carries. */

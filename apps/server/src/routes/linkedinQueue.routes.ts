@@ -23,11 +23,12 @@ export const linkedinQueueRouter: RouterType = Router();
 
 linkedinQueueRouter.get('/', async (_req, res, next) => {
   try {
-    const [connect, dm, approvedDm, followups] = await Promise.all([
+    const [connect, dm, approvedDm, followups, needsReview] = await Promise.all([
       linkedinQueue.listConnect(),
       linkedinQueue.listDm(),
       linkedinQueue.listApprovedDm(),
       listFollowupQueue(),
+      linkedinQueue.listNeedsReview(),
     ]);
     res.json({
       connect,
@@ -35,6 +36,7 @@ linkedinQueueRouter.get('/', async (_req, res, next) => {
       approvedDm,
       followupDrafts: followups.drafts,
       approvedFollowups: followups.approved,
+      needsReview,
     });
   } catch (err) {
     next(err);
@@ -185,6 +187,68 @@ linkedinQueueRouter.post('/skip', async (req, res, next) => {
         const _exhaustive: never = result;
         void _exhaustive;
         logger.error({ result }, 'unhandled MarkSkippedResult status');
+        res.status(500).json({ error: 'internal_error' });
+        return;
+      }
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ─── POST /api/linkedin-queue/draft-anyway ─────────────────────────────────
+// User overrides a recorded employer mismatch (needs-review list): draft
+// the DM despite the profile naming a different current employer. The
+// draft event carries employerCheck:'override' for the approval card.
+
+const draftAnywayBody = z.object({
+  contactId: z.number().int().positive(),
+});
+
+linkedinQueueRouter.post('/draft-anyway', async (req, res, next) => {
+  try {
+    const parsed = draftAnywayBody.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'invalid_payload',
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const result = await linkedinQueue.draftAnyway(parsed.data.contactId);
+
+    switch (result.status) {
+      case 'ok':
+        res.status(202).json({
+          contactId: result.contactId,
+          renderedBody: result.renderedBody,
+        });
+        return;
+      case 'contact_not_found':
+        res.status(404).json({
+          error: 'contact_not_found',
+          contactId: result.contactId,
+        });
+        return;
+      case 'illegal_state':
+        res.status(409).json({
+          error: 'illegal_state',
+          contactId: result.contactId,
+          currentStatus: result.currentStatus,
+        });
+        return;
+      case 'draft_failed':
+        res.status(422).json({
+          error: 'draft_failed',
+          contactId: result.contactId,
+          reason: result.reason,
+        });
+        return;
+      default: {
+        const _exhaustive: never = result;
+        void _exhaustive;
+        logger.error({ result }, 'unhandled DraftAnywayResult status');
         res.status(500).json({ error: 'internal_error' });
         return;
       }
