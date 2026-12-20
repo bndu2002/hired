@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { AppEvent, LinkedinStatus } from '@hired/types';
+import type { AppEvent, EventRow, LinkedinStatus } from '@hired/types';
 import {
   LinkedInMcpPoller,
   rotateFromCursor,
@@ -27,6 +27,9 @@ interface FixtureOptions {
   contacts?: FixtureContact[];
   settings?: Record<string, string>;
   mcp?: Partial<PollerMcp> | null;
+  /** Pre-existing event rows (e.g. a queue_skipped with via) for the
+   *  reconciliation pass's origin/dedup lookups. */
+  priorEvents?: EventRow[];
 }
 
 function makeFixture(options: FixtureOptions = {}) {
@@ -55,6 +58,12 @@ function makeFixture(options: FixtureOptions = {}) {
           getMyProfile: async () => ({ sections: {} }),
           getInbox: async () => ({ sections: {} }),
           getConversation: async () => ({ sections: {} }),
+          // Default: ledger unreadable → reconciliation falls back to the
+          // per-profile acceptance pass, keeping pre-existing tests exact.
+          getSentInvitations: async () => ({
+            status: 'unrecognized_page',
+            invitations: [],
+          }),
           ...options.mcp,
         };
 
@@ -97,6 +106,18 @@ function makeFixture(options: FixtureOptions = {}) {
     },
     backfillClassifications: async () => 0,
     sweepExpired: async () => ({ connectsExpired: 0, repliesExpired: 0 }),
+    listEventsByContactsAndTypes: async (ids, types) => {
+      const appended: EventRow[] = events.map((e, i) => ({
+        id: 100_000 + i,
+        contactId: e.contactId,
+        eventType: e.event.type,
+        payload: e.event.payload as Record<string, unknown>,
+        createdAt: new Date(2026, 11, 3, 12, 0).toISOString(),
+      }));
+      return [...(options.priorEvents ?? []), ...appended].filter(
+        (row) => ids.includes(row.contactId) && types.includes(row.eventType),
+      );
+    },
     now: () => new Date(2026, 11, 3, 12, 0), // Thu Dec 3 2026, noon — in window
     random: () => 0,
   };
@@ -542,6 +563,262 @@ describe('poller — failure modes', () => {
     const r = await f.poller.runPollCycle();
 
     expect(r.replies).toBe(0);
+    expect(f.events).toHaveLength(0);
+  });
+});
+
+// ─── pass R: sent-ledger reconciliation (Dec 20 2026) ───────────────────────
+
+function ledgerEntry(name: string, slug: string | null) {
+  return {
+    name,
+    profile_path: slug ? `/in/${slug}/` : null,
+    withdraw_label: `Withdraw invitation sent to ${name}`,
+  };
+}
+
+function priorEvent(
+  id: number,
+  contactId: number,
+  eventType: string,
+  payload: Record<string, unknown>,
+  createdAt: string,
+) {
+  return { id, contactId, eventType, payload, createdAt } as never;
+}
+
+describe('poller — sent-ledger reconciliation', () => {
+  it('ledger confirms every pending contact → zero profile visits, pass A skipped', async () => {
+    let profileReads = 0;
+    const f = makeFixture({
+      contacts: [
+        contact(1, 'CONNECT_SENT'),
+        contact(2, 'CONNECT_SENT', {
+          name: 'Person Two',
+          linkedinUrl: 'https://www.linkedin.com/in/person-two',
+        }),
+      ],
+      mcp: {
+        getSentInvitations: async () => ({
+          status: 'ok',
+          invitations: [
+            ledgerEntry('Aviskha Kalita', 'aviskha-kalita'),
+            ledgerEntry('Person Two', 'person-two'),
+          ],
+          advertised_count: 2,
+        }),
+        getPersonProfile: async () => {
+          profileReads += 1;
+          return ACCEPTED_PROFILE;
+        },
+      },
+    });
+
+    const r = await f.poller.runPollCycle();
+
+    expect(r.kind).toBe('completed');
+    expect(r.ledgerUsed).toBe(true);
+    expect(r.acceptances).toBe(0);
+    expect(profileReads).toBe(0); // the whole book verified in ONE page read
+    expect(f.events).toHaveLength(0);
+  });
+
+  it('ledger-absent contact whose profile is 1st-degree → acceptance via sent_reconciliation', async () => {
+    const f = makeFixture({
+      contacts: [contact(1, 'CONNECT_SENT')],
+      mcp: {
+        getSentInvitations: async () => ({
+          status: 'ok',
+          invitations: [ledgerEntry('Someone Else', 'someone-else')],
+          advertised_count: 1,
+        }),
+        getPersonProfile: async () => ACCEPTED_PROFILE,
+      },
+    });
+
+    const r = await f.poller.runPollCycle();
+
+    expect(r.acceptances).toBe(1);
+    expect(f.contacts.get(1)?.linkedinStatus).toBe('CONNECTED');
+    expect(f.events[0]?.event).toMatchObject({
+      type: 'linkedin_acceptance_detected',
+      payload: { via: 'sent_reconciliation' },
+    });
+    expect(f.drafts).toEqual([1]); // inline DM auto-draft fired
+  });
+
+  it('ledger-absent contact NOT 1st-degree → linkedin_send_unverified, status unchanged', async () => {
+    const f = makeFixture({
+      contacts: [contact(1, 'CONNECT_SENT')],
+      mcp: {
+        getSentInvitations: async () => ({
+          status: 'empty',
+          invitations: [],
+        }),
+        getPersonProfile: async () => PENDING_PROFILE,
+      },
+    });
+
+    const r = await f.poller.runPollCycle();
+
+    expect(r.unverifiedFlagged).toBe(1);
+    expect(f.contacts.get(1)?.linkedinStatus).toBe('CONNECT_SENT');
+    expect(f.events[0]?.event).toMatchObject({
+      type: 'linkedin_send_unverified',
+      payload: { reason: 'missing_from_sent_ledger' },
+    });
+  });
+
+  it('a flag within the last 24h is not re-appended', async () => {
+    const f = makeFixture({
+      contacts: [contact(1, 'CONNECT_SENT')],
+      priorEvents: [
+        priorEvent(
+          1,
+          1,
+          'linkedin_send_unverified',
+          { via: 'sent_reconciliation', reason: 'missing_from_sent_ledger' },
+          new Date(2026, 11, 3, 11, 0).toISOString(), // 1h before now()
+        ),
+      ],
+      mcp: {
+        getSentInvitations: async () => ({ status: 'empty', invitations: [] }),
+        getPersonProfile: async () => PENDING_PROFILE,
+      },
+    });
+
+    const r = await f.poller.runPollCycle();
+
+    expect(r.unverifiedFlagged).toBe(0);
+    expect(f.events).toHaveLength(0);
+  });
+
+  it('incomplete ledger (fewer cards than advertised) → absence inference skipped', async () => {
+    let profileReads = 0;
+    const f = makeFixture({
+      contacts: [contact(1, 'CONNECT_SENT')],
+      mcp: {
+        getSentInvitations: async () => ({
+          status: 'ok',
+          invitations: [ledgerEntry('Someone Else', 'someone-else')],
+          advertised_count: 5, // only 1 of 5 parsed — can't trust absence
+        }),
+        getPersonProfile: async () => {
+          profileReads += 1;
+          return ACCEPTED_PROFILE;
+        },
+      },
+    });
+
+    const r = await f.poller.runPollCycle();
+
+    expect(r.ledgerUsed).toBe(true);
+    expect(profileReads).toBe(0);
+    expect(f.events).toHaveLength(0);
+  });
+
+  it('unrecognized ledger page → fail closed, pass A fallback still detects', async () => {
+    const f = makeFixture({
+      contacts: [contact(1, 'CONNECT_SENT')],
+      mcp: {
+        getSentInvitations: async () => ({
+          status: 'unrecognized_page',
+          invitations: [],
+        }),
+        getPersonProfile: async () => ACCEPTED_PROFILE,
+      },
+    });
+
+    const r = await f.poller.runPollCycle();
+
+    expect(r.ledgerUsed).toBe(false);
+    expect(r.acceptances).toBe(1); // via pass A's rotation
+    expect(f.events[0]?.event).toMatchObject({
+      type: 'linkedin_acceptance_detected',
+      payload: { via: 'linkedin_mcp' },
+    });
+  });
+
+  it('automation-skipped contact present in the ledger → corrected to CONNECT_SENT', async () => {
+    const f = makeFixture({
+      contacts: [contact(1, 'SKIPPED')],
+      priorEvents: [
+        priorEvent(
+          1,
+          1,
+          'queue_skipped',
+          { kind: 'connect', reason: 'connect_unavailable', via: 'linkedin_mcp' },
+          new Date(2026, 11, 1).toISOString(),
+        ),
+      ],
+      mcp: {
+        getSentInvitations: async () => ({
+          status: 'ok',
+          invitations: [ledgerEntry('Aviskha Kalita', 'aviskha-kalita')],
+          advertised_count: 1,
+        }),
+      },
+    });
+
+    const r = await f.poller.runPollCycle();
+
+    expect(r.skipsCorrected).toBe(1);
+    expect(f.contacts.get(1)?.linkedinStatus).toBe('CONNECT_SENT');
+    expect(f.events[0]?.event).toMatchObject({
+      type: 'linkedin_connect_sent',
+      payload: { via: 'sent_reconciliation', mcpStatus: 'ledger_present' },
+    });
+  });
+
+  it('user-dismissed contact present in the ledger → left dismissed', async () => {
+    const f = makeFixture({
+      contacts: [contact(1, 'SKIPPED')],
+      priorEvents: [
+        priorEvent(
+          1,
+          1,
+          'queue_skipped',
+          { kind: 'dm' }, // no via — the user clicked Skip themselves
+          new Date(2026, 11, 1).toISOString(),
+        ),
+      ],
+      mcp: {
+        getSentInvitations: async () => ({
+          status: 'ok',
+          invitations: [ledgerEntry('Aviskha Kalita', 'aviskha-kalita')],
+          advertised_count: 1,
+        }),
+      },
+    });
+
+    const r = await f.poller.runPollCycle();
+
+    expect(r.skipsCorrected).toBe(0);
+    expect(f.contacts.get(1)?.linkedinStatus).toBe('SKIPPED');
+    expect(f.events).toHaveLength(0);
+  });
+
+  it('name-only ledger entry (no profile link) still confirms the contact', async () => {
+    let profileReads = 0;
+    const f = makeFixture({
+      contacts: [contact(1, 'CONNECT_SENT')],
+      mcp: {
+        getSentInvitations: async () => ({
+          status: 'ok',
+          invitations: [ledgerEntry('Aviskha Kalita', null)],
+          advertised_count: 1,
+        }),
+        getPersonProfile: async () => {
+          profileReads += 1;
+          return PENDING_PROFILE;
+        },
+      },
+    });
+
+    const r = await f.poller.runPollCycle();
+
+    expect(profileReads).toBe(0);
+    expect(r.unverifiedFlagged).toBe(0);
     expect(f.events).toHaveLength(0);
   });
 });

@@ -60,7 +60,13 @@ const LINKEDIN_TRANSITIONS: Readonly<
     to: 'CONNECT_DRAFTED',
   },
   linkedin_connect_sent: {
-    from: new Set(['PENDING', 'CONNECT_DRAFTED']),
+    // SKIPPED is included for reconciliation auto-correction (Dec 20 2026):
+    // the sent-ledger pass found a pending invite on LinkedIn for a contact
+    // the automation had skipped ("no Connect action found" during the SDUI
+    // breakages) — the skip was false, the send real. Only automation skips
+    // (queue_skipped with via='linkedin_mcp') are corrected; user dismissals
+    // are never resurrected (poller checks origin before applying).
+    from: new Set(['PENDING', 'CONNECT_DRAFTED', 'SKIPPED']),
     to: 'CONNECT_SENT',
   },
   linkedin_acceptance_detected: {

@@ -86,6 +86,36 @@ export type TextSectionsResult = z.infer<typeof TextSectionsResultSchema>;
 export const LooseObjectSchema = z.object({}).passthrough();
 export type LooseObject = z.infer<typeof LooseObjectSchema>;
 
+/**
+ * Result of `get_sent_invitations` (our local MCP extension). Ground-truth
+ * ledger of pending outgoing invitations. `status` is the fail-closed
+ * contract: "unrecognized_page" means the read failed — callers must treat
+ * it as an error, NEVER as an empty ledger (a scrape failure misread as
+ * "nothing pending" would mark every pending contact as changed).
+ */
+export const SentInvitationsResultSchema = z
+  .object({
+    url: z.string().optional(),
+    status: z.enum(['ok', 'empty', 'unrecognized_page']),
+    invitations: z.array(
+      z
+        .object({
+          name: z.string().nullable(),
+          profile_path: z.string().nullable(),
+          withdraw_label: z.string().nullable().optional(),
+        })
+        .passthrough(),
+    ),
+    withdraw_control_count: z.number().optional(),
+    /** LinkedIn's own "People N" count on the page; null when absent. The
+     *  reconciler compares it with invitations.length — absence inference
+     *  is only safe when the parsed list is complete. */
+    advertised_count: z.number().nullable().optional(),
+    page_text_head: z.string().optional(),
+  })
+  .passthrough();
+export type SentInvitationsResult = z.infer<typeof SentInvitationsResultSchema>;
+
 // ─── error taxonomy ──────────────────────────────────────────────────────────
 
 /**
@@ -544,6 +574,15 @@ export class LinkedInMcp {
         linkedin_username: linkedinUsername,
         ...(sections ? { sections } : {}),
       }),
+    );
+  }
+
+  /** Read LinkedIn's Sent-invitations ledger (reconciliation ground truth —
+   *  our local MCP extension). One or two page loads cover EVERY pending
+   *  outgoing invitation, however many contacts are in flight. */
+  async getSentInvitations(): Promise<SentInvitationsResult> {
+    return SentInvitationsResultSchema.parse(
+      await this.call('get_sent_invitations', {}),
     );
   }
 

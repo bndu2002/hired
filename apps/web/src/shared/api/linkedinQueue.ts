@@ -58,6 +58,14 @@ const FollowupItemSchema = ConnectItemSchema.extend({
   dueAt: z.string().nullable(),
 });
 
+// A CONNECT_SENT contact that LinkedIn's own Sent-invitations ledger does
+// NOT list and whose profile is not 1st-degree: the invite expired, was
+// withdrawn, or was never actually sent (Dec 20 2026 reconciliation).
+const UnverifiedSendItemSchema = ConnectItemSchema.extend({
+  flaggedAt: z.string(),
+  profileDegree: z.string().optional(),
+});
+
 const QueueResponseSchema = z.object({
   connect: z.array(ConnectItemSchema),
   dm: z.array(DmItemSchema),
@@ -69,10 +77,13 @@ const QueueResponseSchema = z.object({
   approvedFollowups: z.array(FollowupItemSchema).default([]),
   // Employer-mismatch contacts awaiting the user's call (Dec 19 2026).
   needsReview: z.array(NeedsReviewItemSchema).default([]),
+  // Sends LinkedIn's ledger does not confirm (Dec 20 2026 reconciliation).
+  unverifiedSends: z.array(UnverifiedSendItemSchema).default([]),
 });
 
 export type FollowupItem = z.infer<typeof FollowupItemSchema>;
 export type NeedsReviewItem = z.infer<typeof NeedsReviewItemSchema>;
+export type UnverifiedSendItem = z.infer<typeof UnverifiedSendItemSchema>;
 
 export type QueueConnectItem = z.infer<typeof ConnectItemSchema>;
 export type QueueDmItem = z.infer<typeof DmItemSchema>;
@@ -212,6 +223,37 @@ export function useDraftAnyway(): UseMutationResult<
         body: input,
       });
       return DraftAnywayOkSchema.parse(raw);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: linkedinQueueKeys.all });
+    },
+  });
+}
+
+// ─── requeue-connect (unverified send → fresh invitation) ──────────────────
+
+const RequeueConnectOkSchema = z.object({
+  contactId: z.number(),
+  from: LinkedinStatusSchema,
+});
+
+export type RequeueConnectOk = z.infer<typeof RequeueConnectOkSchema>;
+
+/** Put an unverified send back in the connect queue: the server appends
+ *  skip_reverted → CONNECT_DRAFTED and the scheduler sends a fresh invite. */
+export function useRequeueConnect(): UseMutationResult<
+  RequeueConnectOk,
+  Error,
+  { contactId: number }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (input) => {
+      const raw = await apiFetch<unknown>(
+        '/api/linkedin-queue/requeue-connect',
+        { method: 'POST', body: input },
+      );
+      return RequeueConnectOkSchema.parse(raw);
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: linkedinQueueKeys.all });

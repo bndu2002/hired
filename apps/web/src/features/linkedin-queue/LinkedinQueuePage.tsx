@@ -30,11 +30,13 @@ import {
   useLinkedinQueue,
   useMarkSent,
   useMarkSkipped,
+  useRequeueConnect,
   type FollowupItem,
   type MarkSentKind,
   type NeedsReviewItem,
   type QueueConnectItem,
   type QueueDmItem,
+  type UnverifiedSendItem,
 } from '../../shared/api/linkedinQueue.js';
 import { Badge } from '../../shared/components/Badge.js';
 import { Button } from '../../shared/components/Button.js';
@@ -71,7 +73,9 @@ export function LinkedinQueuePage() {
   const status = statusQuery.data;
   const automationOn = status?.mcpConfigured === true && status.enabled;
 
-  const connectCount = queueQuery.data?.connect.length ?? 0;
+  const connectCount =
+    (queueQuery.data?.connect.length ?? 0) +
+    (queueQuery.data?.unverifiedSends.length ?? 0);
   const dmCount =
     (queueQuery.data?.dm.length ?? 0) +
     (queueQuery.data?.approvedDm.length ?? 0) +
@@ -112,6 +116,7 @@ export function LinkedinQueuePage() {
       ) : activeTab === 'connect' ? (
         <ConnectList
           items={queueQuery.data?.connect ?? []}
+          unverifiedSends={queueQuery.data?.unverifiedSends ?? []}
           automationOn={automationOn}
         />
       ) : activeTab === 'dm' ? (
@@ -353,12 +358,14 @@ function TabButton({ active, onClick, label, count }: TabButtonProps) {
 
 function ConnectList({
   items,
+  unverifiedSends,
   automationOn,
 }: {
   readonly items: readonly QueueConnectItem[];
+  readonly unverifiedSends: readonly UnverifiedSendItem[];
   readonly automationOn: boolean;
 }) {
-  if (items.length === 0) {
+  if (items.length === 0 && unverifiedSends.length === 0) {
     return (
       <EmptyState
         title="No pending connects"
@@ -367,13 +374,100 @@ function ConnectList({
     );
   }
   return (
-    <ul className="space-y-3">
-      {items.map((item) => (
-        <li key={item.contactId}>
-          <ConnectCard item={item} automationOn={automationOn} />
-        </li>
-      ))}
-    </ul>
+    <div className="space-y-6">
+      {unverifiedSends.length > 0 && (
+        <section>
+          <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-red-700">
+            Unverified sends — LinkedIn shows no pending invite
+          </h2>
+          <ul className="space-y-3">
+            {unverifiedSends.map((item) => (
+              <li key={item.contactId}>
+                <UnverifiedSendCard item={item} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {items.length > 0 && (
+        <ul className="space-y-3">
+          {items.map((item) => (
+            <li key={item.contactId}>
+              <ConnectCard item={item} automationOn={automationOn} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** A send our DB believed in but LinkedIn's own Sent-invitations ledger
+ *  does not list (Dec 20 2026 reconciliation): expired, withdrawn, or
+ *  never actually sent. Loud by design — this is the exact failure class
+ *  that silently drained the queue during the Dec 17-19 redesign. */
+function UnverifiedSendCard({ item }: { readonly item: UnverifiedSendItem }) {
+  const requeue = useRequeueConnect();
+  const { toast } = useToast();
+  const flaggedDate = new Date(item.flaggedAt).toLocaleString();
+
+  return (
+    <div className="rounded-lg border border-red-300 bg-red-50 p-4">
+      <div className="flex items-start gap-3">
+        <AlertCircle
+          className="mt-0.5 h-5 w-5 shrink-0 text-red-500"
+          aria-hidden="true"
+        />
+        <ContactHeader
+          name={item.name}
+          title={item.title}
+          companyName={item.companyName}
+          jobTitle={item.jobTitle}
+        />
+        <Badge tone="danger">UNVERIFIED</Badge>
+      </div>
+      <p className="mt-3 text-sm text-red-900">
+        Our records say a connect request was sent, but LinkedIn&apos;s Sent
+        invitations page does not list {item.name}
+        {item.profileDegree ? ` (profile shows ${item.profileDegree}-degree)` : ''}.
+        The invite likely expired, was withdrawn, or never actually went out.
+        Flagged {flaggedDate}.
+      </p>
+      <div className="mt-3 flex items-center gap-2">
+        <Button
+          variant="secondary"
+          disabled={requeue.isPending}
+          onClick={() => {
+            requeue.mutate(
+              { contactId: item.contactId },
+              {
+                onSuccess: () =>
+                  toast(
+                    'success',
+                    `${item.name} re-queued — a fresh connect will go out.`,
+                  ),
+                onError: (err) =>
+                  toast('error', `Re-queue failed: ${err.message}`),
+              },
+            );
+          }}
+        >
+          {requeue.isPending ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : null}
+          Re-queue connect
+        </Button>
+        <a
+          href={item.linkedinUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="ml-auto inline-flex items-center gap-1 text-xs font-medium text-red-800 hover:underline"
+        >
+          Check on LinkedIn
+          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+        </a>
+      </div>
+    </div>
   );
 }
 

@@ -65,20 +65,38 @@ export interface EventPayloads {
   linkedin_connect_drafted: Record<string, never>;        // no payload needed
   linkedin_connect_sent: {
     /** 'linkedin_mcp' when the D11 automation sent it; absent for manual
-     *  Queue sends. Cap accounting filters on this (design.md § 11). */
-    via?: 'linkedin_mcp';
+     *  Queue sends. Cap accounting filters on 'linkedin_mcp' EXACTLY
+     *  (design.md § 11) — 'sent_reconciliation' marks a synthesized
+     *  correction (the invite already existed on LinkedIn's Sent ledger
+     *  while our status said SKIPPED) and never consumes caps. */
+    via?: 'linkedin_mcp' | 'sent_reconciliation';
     /** Raw `connect_with_person` status for the audit trail — 'connected'
      *  (this call sent it), 'pending' (invite was already outstanding),
      *  'already_connected' / 'accepted' (event is synthesized so the log
-     *  reads drafted → sent → accepted). */
+     *  reads drafted → sent → accepted), 'ledger_present' (reconciliation
+     *  found the invite on the Sent page). */
     mcpStatus?: string;
   };
   linkedin_acceptance_detected: {
     /** Set when detected from a LinkedIn notification email (Gmail poller). */
     fromGmailMessageId?: string;
-    /** Set when detected/synthesized by the D11 MCP automation instead. */
-    via?: 'linkedin_mcp';
+    /** 'linkedin_mcp' — per-profile degree re-read; 'sent_reconciliation' —
+     *  the invite left LinkedIn's Sent ledger and the profile confirmed
+     *  1st-degree (Dec 20 2026 reconciliation pass). */
+    via?: 'linkedin_mcp' | 'sent_reconciliation';
     mcpStatus?: string;
+  };
+  /** Reconciliation found a CONNECT_SENT contact MISSING from LinkedIn's
+   *  own Sent-invitations ledger while their profile is NOT 1st-degree:
+   *  the invite expired, was withdrawn, or was never actually sent (the
+   *  Dec 17-19 silent-drain class). Append-only; never a transition — the
+   *  contact stays CONNECT_SENT and surfaces in the queue's unverified
+   *  list until re-queued, accepted after all, or expired. */
+  linkedin_send_unverified: {
+    via: 'sent_reconciliation';
+    reason: 'missing_from_sent_ledger';
+    /** Connection degree the confirming profile read parsed, if any. */
+    profileDegree?: string;
   };
   linkedin_dm_drafted: {
     renderedBody: string;
