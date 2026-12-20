@@ -34,6 +34,7 @@ import * as jobRepo from '../db/repositories/job.repo.js';
 import * as runRepo from '../db/repositories/run.repo.js';
 import * as settingRepo from '../db/repositories/setting.repo.js';
 import { makeEvent } from '../core/events.js';
+import { normalizeJobLink } from '../core/jobLink.js';
 import {
   canApplyLinkedinEvent,
   nextLinkedinStatus,
@@ -211,7 +212,9 @@ export async function autoDraftDmForContact(
     outreachEmployeeName: contact.name,
     jobTitle: job.jobTitle,
     companyName: job.companyName,
-    jobLink: job.jobUrl,
+    // Normalized for the reader: ATS apply-form URLs become the posting
+    // page, tracking params drop. The stored job_url stays as captured.
+    jobLink: normalizeJobLink(job.jobUrl),
   };
 
   let renderedBody: string;
