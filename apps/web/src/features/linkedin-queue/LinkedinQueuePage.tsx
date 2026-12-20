@@ -38,6 +38,7 @@ import {
   type QueueDmItem,
   type UnverifiedSendItem,
 } from '../../shared/api/linkedinQueue.js';
+import { useGoogleAccounts } from '../../shared/api/googleAccounts.js';
 import { Badge } from '../../shared/components/Badge.js';
 import { Button } from '../../shared/components/Button.js';
 import { useToast } from '../../shared/components/Toast.js';
@@ -97,6 +98,8 @@ export function LinkedinQueuePage() {
         </p>
       </header>
 
+      <GmailTokenNotice />
+
       {status?.mcpConfigured === true && <AutomationBanner status={status} />}
 
       <TabStrip
@@ -133,6 +136,96 @@ export function LinkedinQueuePage() {
           approved={queueQuery.data?.approvedFollowups ?? []}
           automationOn={automationOn}
         />
+      )}
+    </div>
+  );
+}
+
+// ─── gmail token notice ─────────────────────────────────────────────────────
+
+/** The Google OAuth app is in "Testing" status, so refresh tokens die
+ *  exactly 7 days after consent (lived Dec 12-20 2026: acceptance emails
+ *  went undetected for 8 days, silently). Amber from 2 days out, red once
+ *  expired or when polling has actually gone quiet — so the reconnect
+ *  happens BEFORE the blind spot, not after. Remove the 7-day math if the
+ *  OAuth app is ever published. */
+const GMAIL_TOKEN_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+const GMAIL_WARN_BEFORE_MS = 2 * 24 * 60 * 60 * 1000;
+/** The inbound poll runs every minute; hours of silence = actually broken. */
+const GMAIL_POLL_STALE_MS = 3 * 60 * 60 * 1000;
+
+function GmailTokenNotice() {
+  const accountsQuery = useGoogleAccounts();
+  const accounts = accountsQuery.data ?? [];
+  if (accounts.length === 0) return null;
+
+  const now = Date.now();
+  const rows = accounts.map((a) => {
+    const expiresAt = new Date(a.connectedAt).getTime() + GMAIL_TOKEN_LIFETIME_MS;
+    const msLeft = expiresAt - now;
+    const pollAge =
+      a.lastPolledAt === null ? null : now - new Date(a.lastPolledAt).getTime();
+    const pollingBroken =
+      msLeft <= 0 || (pollAge !== null && pollAge > GMAIL_POLL_STALE_MS);
+    return { account: a, msLeft, pollingBroken };
+  });
+
+  const broken = rows.filter((r) => r.pollingBroken);
+  const expiring = rows.filter(
+    (r) => !r.pollingBroken && r.msLeft <= GMAIL_WARN_BEFORE_MS,
+  );
+  if (broken.length === 0 && expiring.length === 0) return null;
+
+  const describe = (msLeft: number) => {
+    if (msLeft <= 0) return 'expired';
+    const hours = Math.ceil(msLeft / (60 * 60 * 1000));
+    return hours <= 48 ? `expires in ~${hours}h` : `expires soon`;
+  };
+
+  return (
+    <div className="mb-4 space-y-2">
+      {broken.length > 0 && (
+        <div className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900">
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            Gmail polling is DOWN — acceptances and replies via email are
+            invisible right now
+          </div>
+          <p className="mt-1">
+            {broken
+              .map((r) => `${r.account.email} (${describe(r.msLeft)})`)
+              .join(', ')}
+            . Google expires tokens 7 days after connecting while the OAuth
+            app is unpublished. Reconnect now:
+          </p>
+          <a
+            href="/configure"
+            className="mt-1 inline-block font-medium underline"
+          >
+            Configure → Connected accounts → Reconnect
+          </a>
+        </div>
+      )}
+      {expiring.length > 0 && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            Gmail token{expiring.length > 1 ? 's' : ''} about to expire —
+            reconnect to avoid a detection blind spot
+          </div>
+          <p className="mt-1">
+            {expiring
+              .map((r) => `${r.account.email} ${describe(r.msLeft)}`)
+              .join(', ')}
+            . A 30-second reconnect now keeps acceptance emails flowing.
+          </p>
+          <a
+            href="/configure"
+            className="mt-1 inline-block font-medium underline"
+          >
+            Configure → Connected accounts → Reconnect
+          </a>
+        </div>
       )}
     </div>
   );

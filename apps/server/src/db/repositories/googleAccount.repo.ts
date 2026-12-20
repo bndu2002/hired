@@ -111,7 +111,13 @@ export async function upsert(
       access_token_enc  = EXCLUDED.access_token_enc,
       refresh_token_enc = EXCLUDED.refresh_token_enc,
       token_expiry      = EXCLUDED.token_expiry,
-      scopes            = EXCLUDED.scopes
+      scopes            = EXCLUDED.scopes,
+      -- A reconnect issues a FRESH refresh token, so the consent clock
+      -- restarts. connected_at is what the UI's 7-day Testing-status
+      -- expiry warning counts from (Dec 20 2026) — without this, a
+      -- reconnect that skips the disconnect step would keep the old
+      -- timestamp and the warning would cry wolf on a healthy token.
+      connected_at      = now()
     RETURNING *
     `,
     [
