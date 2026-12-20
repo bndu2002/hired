@@ -4,12 +4,23 @@
  * A slow background loop (30–60 min jitter, only inside the send window,
  * only while automation is enabled) that reads LinkedIn state through the
  * MCP client and funnels findings into the same event log + state machine
- * the Gmail notification poller uses. Three passes per cycle:
+ * the Gmail notification poller uses. Passes per cycle:
  *
- *   A. Acceptance — contacts in CONNECT_SENT: re-read the profile and parse
- *      the connection degree. "1st" → `linkedin_acceptance_detected
+ *   R. Reconciliation (Dec 20 2026, primary acceptance path) — ONE read of
+ *      LinkedIn's own Sent-invitations ledger covers EVERY in-flight
+ *      contact: still listed → confirmed pending (no profile visit);
+ *      missing → a targeted profile read decides acceptance
+ *      (`via: 'sent_reconciliation'`) vs `linkedin_send_unverified`
+ *      (expired / withdrawn / never actually sent — the silent-drain
+ *      class); an automation-SKIPPED contact present in the ledger is
+ *      auto-corrected to CONNECT_SENT (user dismissals never are). The
+ *      ledger read is fail-closed: an unrecognized page falls back to
+ *      pass A, never reads as "nothing pending".
+ *   A. Acceptance fallback — contacts in CONNECT_SENT: re-read the profile
+ *      and parse the connection degree. "1st" → `linkedin_acceptance_detected
  *      { via: 'linkedin_mcp' }` → CONNECTED → DM auto-draft (same inline
- *      draft + reconciler safety net as the Gmail path).
+ *      draft + reconciler safety net as the Gmail path). Runs only when the
+ *      ledger read was unusable.
  *   B. Thread ids — contacts in DM_SENT without a stored thread id: one
  *      `get_inbox` call, match click-derived conversation references to
  *      contact names, persist `linkedin_thread_id`.
@@ -34,7 +45,7 @@
  * page-visit caps keep a big backlog from turning a poll into a crawl.
  */
 
-import type { LinkedinStatus } from '@hired/types';
+import type { EventRow, LinkedinStatus } from '@hired/types';
 import {
   isWithinWindow,
   parseSendWindow,
@@ -65,6 +76,7 @@ import {
   classifyToolError,
   getLinkedInMcp,
   LinkedInMcpUnavailableError,
+  SentInvitationsResultSchema,
 } from './linkedinMcp.js';
 import { SETTING_KEYS } from './settingsSeeder.js';
 
@@ -80,6 +92,13 @@ const FIRST_TICK_DELAY_MS = 90_000; // let boot + seeding settle
 const MAX_PROFILE_CHECKS = 3;
 const MAX_CONVERSATION_CHECKS = 5;
 const INBOX_LIMIT = 20;
+/** Profile confirmations for ledger-absent contacts per cycle. Absences are
+ *  rare (an acceptance or an expiry), so this is normally 0-2 visits; the
+ *  cap bounds the burst after a long offline gap. */
+const MAX_ABSENCE_CHECKS = 3;
+/** Re-flag an unverified send at most once a day — the queue UI shows the
+ *  latest flag; appending one per 30-60 min cycle is log spam. */
+const UNVERIFIED_REFLAG_MS = 24 * 60 * 60_000;
 
 /** Thread snapshots are event payload (JSONB) — cap so one chatty thread
  *  can't bloat the log. 20k chars ≈ a very long conversation. */
@@ -104,6 +123,8 @@ export interface PollerMcp {
   getMyProfile(): Promise<unknown>;
   getInbox(limit: number): Promise<unknown>;
   getConversation(selector: { threadId: string }): Promise<unknown>;
+  /** LinkedIn's Sent-invitations ledger (reconciliation ground truth). */
+  getSentInvitations(): Promise<unknown>;
 }
 
 export interface PollerDeps {
@@ -140,6 +161,12 @@ export interface PollerDeps {
     connectsExpired: number;
     repliesExpired: number;
   }>;
+  /** Event streams for reconciliation: skip-origin checks (queue_skipped
+   *  via) and unverified-flag dedup. */
+  readonly listEventsByContactsAndTypes: (
+    contactIds: readonly number[],
+    eventTypes: readonly string[],
+  ) => Promise<readonly EventRow[]>;
   readonly now?: () => Date;
   readonly random?: () => number;
 }
@@ -165,6 +192,8 @@ function defaultDeps(): PollerDeps {
     classifyReply: (contactId, text) => classifyAndRecord(contactId, text),
     backfillClassifications: () => backfillUnclassified(),
     sweepExpired: (now) => sweepExpiredOutreach(now),
+    listEventsByContactsAndTypes: (ids, types) =>
+      eventRepo.listByContactsAndTypes(ids, types),
   };
 }
 
@@ -183,6 +212,11 @@ export interface PollCycleResult {
   readonly followupsDrafted?: number;
   readonly classified?: number;
   readonly expired?: number;
+  /** Reconciliation pass (Dec 20 2026): whether the sent-ledger read was
+   *  usable this cycle, sends flagged unverified, false skips corrected. */
+  readonly ledgerUsed?: boolean;
+  readonly unverifiedFlagged?: number;
+  readonly skipsCorrected?: number;
   readonly reason?: string;
 }
 
@@ -259,7 +293,226 @@ export class LinkedInMcpPoller {
     return 'retriable';
   }
 
-  // ── pass A: acceptance detection ──
+  // ── pass R: sent-ledger reconciliation (primary acceptance path) ──
+
+  /**
+   * Diff LinkedIn's own Sent-invitations ledger against our in-flight book.
+   *
+   * One page read covers every CONNECT_SENT contact (vs one profile visit
+   * each in pass A), and it is the only pass that can see the silent-drain
+   * class: an invite our DB believes is pending that LinkedIn does not
+   * list, or an invite LinkedIn lists for a contact we recorded as skipped.
+   *
+   * Fail-closed rules:
+   * - an unrecognized ledger page → `ledgerUsed: false`, caller falls back
+   *   to pass A; absence is NEVER inferred from a failed read.
+   * - an incomplete ledger (fewer cards parsed than LinkedIn advertises) →
+   *   presence is still trusted, absence inference is skipped this cycle.
+   * - absence alone never flips state: a targeted profile read decides
+   *   acceptance vs unverified.
+   */
+  private async reconciliationPass(mcp: PollerMcp): Promise<{
+    acceptances: number;
+    unverifiedFlagged: number;
+    skipsCorrected: number;
+    ledgerUsed: boolean;
+  }> {
+    const nothing = {
+      acceptances: 0,
+      unverifiedFlagged: 0,
+      skipsCorrected: 0,
+      ledgerUsed: false,
+    };
+    const pending = await this.deps.listByLinkedinStatus('CONNECT_SENT');
+    const skipped = await this.deps.listByLinkedinStatus('SKIPPED');
+    if (pending.length === 0 && skipped.length === 0) {
+      // Nothing in flight and nothing to correct — don't spend the page read.
+      return { ...nothing, ledgerUsed: true };
+    }
+
+    let raw: unknown;
+    try {
+      raw = await mcp.getSentInvitations();
+    } catch (err) {
+      await this.guardMcpError(err, 'sent-invitations ledger read');
+      return nothing;
+    }
+    const parsed = SentInvitationsResultSchema.safeParse(raw);
+    if (!parsed.success) {
+      logger.warn(
+        { issues: parsed.error.issues },
+        'linkedin poll: sent-invitations result failed validation — falling back to profile rotation',
+      );
+      return nothing;
+    }
+    const ledger = parsed.data;
+    if (ledger.status === 'unrecognized_page') {
+      logger.warn(
+        { url: ledger.url, textHead: ledger.page_text_head?.slice(0, 120) },
+        'linkedin poll: sent-invitations page unrecognized (fail closed) — falling back to profile rotation',
+      );
+      return nothing;
+    }
+
+    const slugSet = new Set<string>();
+    const nameSet = new Set<string>();
+    for (const inv of ledger.invitations) {
+      const slugMatch = inv.profile_path?.match(/\/in\/([^/]+)\//);
+      if (slugMatch?.[1]) slugSet.add(slugMatch[1].toLowerCase());
+      if (inv.name) nameSet.add(inv.name.trim().toLowerCase());
+    }
+    const inLedger = (contact: PollerContact): boolean => {
+      const slug = contact.linkedinUrl
+        ? extractLinkedInSlug(contact.linkedinUrl)
+        : null;
+      if (slug && slugSet.has(slug.toLowerCase())) return true;
+      return nameSet.has(contact.name.trim().toLowerCase());
+    };
+
+    const advertised = ledger.advertised_count;
+    const complete =
+      ledger.status === 'empty' ||
+      advertised === null ||
+      advertised === undefined ||
+      ledger.invitations.length >= advertised;
+
+    let acceptances = 0;
+    let unverifiedFlagged = 0;
+    let skipsCorrected = 0;
+
+    // 1) CONNECT_SENT contacts missing from the ledger → something changed.
+    const absent = pending.filter((c) => !inLedger(c));
+    if (!complete && absent.length > 0) {
+      logger.warn(
+        {
+          absent: absent.length,
+          parsed: ledger.invitations.length,
+          advertised,
+        },
+        'linkedin poll: sent ledger incomplete — absence inference skipped this cycle',
+      );
+    } else if (absent.length > 0) {
+      const priorFlags = await this.deps.listEventsByContactsAndTypes(
+        absent.map((c) => c.id),
+        ['linkedin_send_unverified'],
+      );
+      const lastFlagAtMs = new Map<number, number>();
+      for (const e of priorFlags) {
+        const at = new Date(e.createdAt).getTime();
+        const prev = lastFlagAtMs.get(e.contactId) ?? 0;
+        if (at > prev) lastFlagAtMs.set(e.contactId, at);
+      }
+
+      const targets = absent.slice(0, MAX_ABSENCE_CHECKS);
+      if (absent.length > targets.length) {
+        logger.info(
+          { deferred: absent.length - targets.length },
+          'linkedin poll: more ledger-absent contacts than the per-cycle budget — rest next cycle',
+        );
+      }
+      for (const contact of targets) {
+        const username = contact.linkedinUrl
+          ? extractLinkedInSlug(contact.linkedinUrl)
+          : null;
+        if (!username) continue;
+
+        let profile: unknown;
+        try {
+          profile = await mcp.getPersonProfile(username);
+        } catch (err) {
+          await this.guardMcpError(
+            err,
+            `reconciliation profile check for contact ${contact.id}`,
+          );
+          continue;
+        }
+        const text = getSection(profile, 'main_profile');
+        const degree = text ? parseProfileDegree(text) : null;
+
+        if (degree === 'first') {
+          const event = makeEvent('linkedin_acceptance_detected', {
+            via: 'sent_reconciliation',
+            mcpStatus: 'ledger_absent_profile_1st_degree',
+          });
+          if (!canApplyLinkedinEvent(contact.linkedinStatus, event)) continue;
+          const next = nextLinkedinStatus(contact.linkedinStatus, event);
+          if (next === contact.linkedinStatus) continue;
+          await this.deps.appendEvent(contact.id, event);
+          await this.deps.updateLinkedinStatus(contact.id, next);
+          acceptances += 1;
+          logger.info(
+            { contactId: contact.id },
+            'linkedin poll: acceptance detected via sent-ledger reconciliation',
+          );
+          await this.deps.autoDraftDm(contact.id).catch((err: unknown) => {
+            logger.warn(
+              { err, contactId: contact.id },
+              'linkedin poll: post-acceptance DM auto-draft failed',
+            );
+          });
+        } else {
+          const lastFlag = lastFlagAtMs.get(contact.id) ?? 0;
+          if (this.now().getTime() - lastFlag < UNVERIFIED_REFLAG_MS) continue;
+          await this.deps.appendEvent(
+            contact.id,
+            makeEvent('linkedin_send_unverified', {
+              via: 'sent_reconciliation',
+              reason: 'missing_from_sent_ledger',
+              ...(degree ? { profileDegree: degree } : {}),
+            }),
+          );
+          unverifiedFlagged += 1;
+          logger.warn(
+            { contactId: contact.id, degree },
+            'linkedin poll: CONNECT_SENT contact missing from the sent ledger and not 1st-degree — flagged unverified',
+          );
+        }
+      }
+    }
+
+    // 2) SKIPPED contacts PRESENT in the ledger → the skip was false
+    //    (Dec 17-19 silent-drain class). Only automation skips are
+    //    corrected; a user dismissal stands whatever LinkedIn shows.
+    const skippedInLedger = skipped.filter((c) => inLedger(c));
+    if (skippedInLedger.length > 0) {
+      const skipEvents = await this.deps.listEventsByContactsAndTypes(
+        skippedInLedger.map((c) => c.id),
+        ['queue_skipped'],
+      );
+      // Chronological per contact — the LAST skip decides the origin.
+      const latestSkipByContact = new Map<number, EventRow>();
+      for (const e of skipEvents) latestSkipByContact.set(e.contactId, e);
+
+      for (const contact of skippedInLedger) {
+        const lastSkip = latestSkipByContact.get(contact.id);
+        const viaValue = lastSkip?.payload['via'];
+        if (viaValue !== 'linkedin_mcp') {
+          logger.info(
+            { contactId: contact.id },
+            'linkedin poll: user-dismissed contact has a live invite on LinkedIn — leaving dismissed',
+          );
+          continue;
+        }
+        const event = makeEvent('linkedin_connect_sent', {
+          via: 'sent_reconciliation',
+          mcpStatus: 'ledger_present',
+        });
+        if (!canApplyLinkedinEvent(contact.linkedinStatus, event)) continue;
+        const next = nextLinkedinStatus(contact.linkedinStatus, event);
+        await this.deps.appendEvent(contact.id, event);
+        await this.deps.updateLinkedinStatus(contact.id, next);
+        skipsCorrected += 1;
+        logger.warn(
+          { contactId: contact.id },
+          'linkedin poll: automation-skipped contact HAS a pending invite on LinkedIn — corrected to CONNECT_SENT',
+        );
+      }
+    }
+
+    return { acceptances, unverifiedFlagged, skipsCorrected, ledgerUsed: true };
+  }
+
+  // ── pass A: acceptance detection (fallback when the ledger is unusable) ──
 
   private async acceptancePass(mcp: PollerMcp): Promise<number> {
     const all = await this.deps.listByLinkedinStatus('CONNECT_SENT');
@@ -532,7 +785,14 @@ export class LinkedInMcpPoller {
     if (!mcp) return { kind: 'disabled', ...none, reason: 'mcp not configured' };
 
     try {
-      const acceptances = await this.acceptancePass(mcp);
+      // Pass R first: one ledger read covers the whole in-flight book and
+      // retires pass A's per-profile rotation for the cycle. Pass A only
+      // runs when the ledger read was unusable (fail-closed fallback).
+      const recon = await this.reconciliationPass(mcp);
+      let acceptances = recon.acceptances;
+      if (!recon.ledgerUsed) {
+        acceptances += await this.acceptancePass(mcp);
+      }
 
       const dmSent = await this.deps.listByLinkedinStatus('DM_SENT');
       let threadIdsResolved = 0;
@@ -585,6 +845,9 @@ export class LinkedInMcpPoller {
         followupsDrafted,
         classified,
         expired,
+        ledgerUsed: recon.ledgerUsed,
+        unverifiedFlagged: recon.unverifiedFlagged,
+        skipsCorrected: recon.skipsCorrected,
       };
     } catch (err) {
       if (err instanceof BreakerTrippedSignal) {

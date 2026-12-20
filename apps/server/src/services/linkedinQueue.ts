@@ -277,6 +277,88 @@ export async function listNeedsReview(): Promise<QueueNeedsReviewItem[]> {
   return items;
 }
 
+/** One row in the Unverified-sends list (Dec 20 2026 reconciliation): a
+ *  CONNECT_SENT contact that LinkedIn's own Sent-invitations ledger does
+ *  NOT list, whose profile is not 1st-degree — the invite expired, was
+ *  withdrawn, or was never actually sent. Surfaced loudly so "our DB says
+ *  sent" is never silently trusted over LinkedIn. */
+export interface QueueUnverifiedSendItem extends QueueConnectItem {
+  readonly flaggedAt: string;
+  readonly profileDegree?: string | undefined;
+}
+
+/** CONNECT_SENT contacts flagged `linkedin_send_unverified` by the poller's
+ *  reconciliation pass. The flag clears naturally when the contact leaves
+ *  CONNECT_SENT (accepted after all, re-queued, or expired). */
+export async function listUnverifiedSends(): Promise<QueueUnverifiedSendItem[]> {
+  const rows = await contactRepo.listWithJobByLinkedinStatus('CONNECT_SENT');
+  if (rows.length === 0) return [];
+  const events = await eventRepo.listByContactsAndTypes(
+    rows.map((r) => r.id),
+    ['linkedin_send_unverified'],
+  );
+  const latestByContact = new Map<number, (typeof events)[number]>();
+  for (const e of events) latestByContact.set(e.contactId, e); // ordered asc
+  const items: QueueUnverifiedSendItem[] = [];
+  for (const r of rows) {
+    const e = latestByContact.get(r.id);
+    if (!e || !r.linkedinUrl) continue;
+    const payload = e.payload as { profileDegree?: string };
+    items.push({
+      contactId: r.id,
+      name: r.name,
+      title: r.title,
+      linkedinUrl: r.linkedinUrl,
+      runId: r.runId,
+      companyName: r.job.companyName,
+      jobTitle: r.job.jobTitle,
+      flaggedAt: new Date(e.createdAt).toISOString(),
+      ...(payload.profileDegree !== undefined
+        ? { profileDegree: payload.profileDegree }
+        : {}),
+    });
+  }
+  return items;
+}
+
+export type RequeueConnectResult =
+  | { status: 'ok'; contactId: number; from: LinkedinStatus }
+  | { status: 'contact_not_found'; contactId: number }
+  | {
+      status: 'illegal_state';
+      contactId: number;
+      currentStatus: LinkedinStatus;
+    };
+
+/** Put an unverified send (or a false skip) back in the connect queue:
+ *  appends `skip_reverted` → CONNECT_DRAFTED, so the scheduler (or the
+ *  user) sends a fresh invitation. The original events stay in the log. */
+export async function requeueConnect(
+  contactId: number,
+): Promise<RequeueConnectResult> {
+  const contact = await contactRepo.getById(contactId);
+  if (!contact) return { status: 'contact_not_found', contactId };
+  const event = makeEvent('skip_reverted', {
+    kind: 'connect',
+    reason: 'unverified_send_requeued_by_user',
+  });
+  if (!canApplyLinkedinEvent(contact.linkedinStatus, event)) {
+    return {
+      status: 'illegal_state',
+      contactId,
+      currentStatus: contact.linkedinStatus,
+    };
+  }
+  const next = nextLinkedinStatus(contact.linkedinStatus, event);
+  await eventRepo.append(contactId, event);
+  await contactRepo.updateLinkedinStatus(contactId, next);
+  logger.info(
+    { contactId, from: contact.linkedinStatus, to: next },
+    'queue: unverified send re-queued for a fresh connect',
+  );
+  return { status: 'ok', contactId, from: contact.linkedinStatus };
+}
+
 export type DraftAnywayResult =
   | { status: 'ok'; contactId: number; renderedBody: string }
   | { status: 'contact_not_found'; contactId: number }

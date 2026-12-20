@@ -133,6 +133,27 @@ devRouter.get('/mcp/profile', async (req, res, next) => {
 });
 
 /**
+ * GET /api/dev/mcp/sent-invitations — raw read of LinkedIn's Sent-invitations
+ * ledger through the live MCP session. Reconciliation observability: shows
+ * exactly which names/slugs the reconciler would diff against CONNECT_SENT,
+ * plus the fail-closed status and page diagnostics.
+ */
+devRouter.get('/mcp/sent-invitations', async (_req, res, next) => {
+  try {
+    const { getLinkedInMcp } = await import('../services/linkedinMcp.js');
+    const mcp = getLinkedInMcp();
+    if (!mcp) {
+      res.status(409).json({ error: 'mcp_not_configured' });
+      return;
+    }
+    const result = await mcp.getSentInvitations();
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
  * GET /api/dev/mcp/conversation?username=<slug> — raw conversation text
  * through the live MCP session. Drill observability: lets us verify
  * Chrome-side truth (did a send actually land in the thread?) before any

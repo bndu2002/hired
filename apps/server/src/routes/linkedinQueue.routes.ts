@@ -23,13 +23,15 @@ export const linkedinQueueRouter: RouterType = Router();
 
 linkedinQueueRouter.get('/', async (_req, res, next) => {
   try {
-    const [connect, dm, approvedDm, followups, needsReview] = await Promise.all([
-      linkedinQueue.listConnect(),
-      linkedinQueue.listDm(),
-      linkedinQueue.listApprovedDm(),
-      listFollowupQueue(),
-      linkedinQueue.listNeedsReview(),
-    ]);
+    const [connect, dm, approvedDm, followups, needsReview, unverifiedSends] =
+      await Promise.all([
+        linkedinQueue.listConnect(),
+        linkedinQueue.listDm(),
+        linkedinQueue.listApprovedDm(),
+        listFollowupQueue(),
+        linkedinQueue.listNeedsReview(),
+        linkedinQueue.listUnverifiedSends(),
+      ]);
     res.json({
       connect,
       dm,
@@ -37,6 +39,7 @@ linkedinQueueRouter.get('/', async (_req, res, next) => {
       followupDrafts: followups.drafts,
       approvedFollowups: followups.approved,
       needsReview,
+      unverifiedSends,
     });
   } catch (err) {
     next(err);
@@ -187,6 +190,58 @@ linkedinQueueRouter.post('/skip', async (req, res, next) => {
         const _exhaustive: never = result;
         void _exhaustive;
         logger.error({ result }, 'unhandled MarkSkippedResult status');
+        res.status(500).json({ error: 'internal_error' });
+        return;
+      }
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ─── POST /api/linkedin-queue/requeue-connect ──────────────────────────────
+// Put an unverified send back in the connect queue (reconciliation found
+// no pending invite on LinkedIn's Sent ledger): appends skip_reverted →
+// CONNECT_DRAFTED so a fresh invitation goes out.
+
+const requeueConnectBody = z.object({
+  contactId: z.number().int().positive(),
+});
+
+linkedinQueueRouter.post('/requeue-connect', async (req, res, next) => {
+  try {
+    const parsed = requeueConnectBody.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'invalid_payload',
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const result = await linkedinQueue.requeueConnect(parsed.data.contactId);
+
+    switch (result.status) {
+      case 'ok':
+        res.status(202).json({ contactId: result.contactId, from: result.from });
+        return;
+      case 'contact_not_found':
+        res.status(404).json({
+          error: 'contact_not_found',
+          contactId: result.contactId,
+        });
+        return;
+      case 'illegal_state':
+        res.status(409).json({
+          error: 'illegal_state',
+          contactId: result.contactId,
+          currentStatus: result.currentStatus,
+        });
+        return;
+      default: {
+        const _exhaustive: never = result;
+        void _exhaustive;
+        logger.error({ result }, 'unhandled RequeueConnectResult status');
         res.status(500).json({ error: 'internal_error' });
         return;
       }

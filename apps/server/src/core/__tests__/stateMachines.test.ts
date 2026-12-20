@@ -105,6 +105,15 @@ describe('nextLinkedinStatus — happy path transitions', () => {
     expect(nextLinkedinStatus('CONNECT_SENT', acceptance())).toBe('CONNECTED');
   });
 
+  it('SKIPPED + connect_sent → CONNECT_SENT (reconciliation correction, Dec 20 2026)', () => {
+    // The sent-ledger reconciliation pass found a pending invitation on
+    // LinkedIn for a contact the automation had skipped — the skip was
+    // false (the SDUI silent-drain class), the send real. Only automation
+    // skips get this correction; the poller checks queue_skipped's via
+    // before applying.
+    expect(nextLinkedinStatus('SKIPPED', connectSent())).toBe('CONNECT_SENT');
+  });
+
   it('CONNECT_DRAFTED + acceptance → CONNECTED (user forgot to mark sent)', () => {
     // Real-world case: Vandana sent the connect on LinkedIn but didn't
     // click "Mark connect sent" in the dashboard. LinkedIn still emails
