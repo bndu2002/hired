@@ -22,6 +22,7 @@
 import type { EventRow, LinkedinStatus } from '@hired/types';
 import { isFollowupDue } from '../core/businessDays.js';
 import { makeEvent } from '../core/events.js';
+import { normalizeJobLink } from '../core/jobLink.js';
 import { render, UnresolvedTemplateVarsError } from '../core/templating.js';
 import * as contactRepo from '../db/repositories/contact.repo.js';
 import * as eventRepo from '../db/repositories/event.repo.js';
@@ -217,7 +218,7 @@ async function renderFollowupBody(
       outreachEmployeeName: contactName,
       jobTitle: job.jobTitle,
       companyName: job.companyName,
-      jobLink: job.jobUrl,
+      jobLink: normalizeJobLink(job.jobUrl),
     });
   } catch (err) {
     if (err instanceof UnresolvedTemplateVarsError) {
