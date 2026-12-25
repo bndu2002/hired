@@ -1214,7 +1214,7 @@ function FollowupDraftCard({ item }: { readonly item: FollowupItem }) {
             ? { title: `Became due ${new Date(item.dueAt).toLocaleString()}` }
             : {})}
         >
-          FOLLOW-UP DUE
+          FOLLOW-UP {item.round} OF {item.maxRounds}
         </Badge>
       </div>
 
@@ -1345,7 +1345,9 @@ function ApprovedFollowupCard({
           jobTitle={item.jobTitle}
         />
         <Badge tone="success">
-          {automationOn ? 'APPROVED — SENDING SOON' : 'APPROVED — PAUSED'}
+          {automationOn
+            ? `ROUND ${item.round} APPROVED — SENDING SOON`
+            : `ROUND ${item.round} APPROVED — PAUSED`}
         </Badge>
       </div>
 

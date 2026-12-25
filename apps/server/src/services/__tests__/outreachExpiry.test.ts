@@ -70,15 +70,15 @@ function makeFixture(options: FixtureOptions) {
         if (!ids.includes(c.id)) continue;
         out.set(
           c.id,
-          c.lifecycle === 'sent'
-            ? { state: 'sent' }
+          c.lifecycle === 'exhausted'
+            ? { state: 'exhausted' }
             : c.lifecycle === 'dismissed'
               ? { state: 'dismissed' }
               : c.lifecycle === 'approved'
-                ? { state: 'approved', approvedText: 'x' }
+                ? { state: 'approved', approvedText: 'x', round: 1 }
                 : c.lifecycle === 'drafted'
-                  ? { state: 'drafted', renderedBody: 'x', dueAt: 'y' }
-                  : { state: 'none', lastDmSentAt: null },
+                  ? { state: 'drafted', renderedBody: 'x', dueAt: 'y', round: 1 }
+                  : { state: 'none', lastDmSentAt: null, roundsSent: 0, lastFollowupSentAt: null },
         );
       }
       return out;
@@ -135,9 +135,9 @@ describe('sweepExpiredOutreach — silent conversations', () => {
   it('expires after 14 silent days once the follow-up flow finished', async () => {
     const f = makeFixture({
       dmSent: [
-        { id: 1, lastOutboundAt: daysAgo(15), lifecycle: 'sent' },
+        { id: 1, lastOutboundAt: daysAgo(15), lifecycle: 'exhausted' },
         { id: 2, lastOutboundAt: daysAgo(15), lifecycle: 'dismissed' },
-        { id: 3, lastOutboundAt: daysAgo(13), lifecycle: 'sent' }, // too fresh
+        { id: 3, lastOutboundAt: daysAgo(13), lifecycle: 'exhausted' }, // too fresh
       ],
     });
 
@@ -170,7 +170,7 @@ describe('sweepExpiredOutreach — silent conversations', () => {
 
   it('malformed settings fall back to the defaults', async () => {
     const f = makeFixture({
-      dmSent: [{ id: 1, lastOutboundAt: daysAgo(15), lifecycle: 'sent' }],
+      dmSent: [{ id: 1, lastOutboundAt: daysAgo(15), lifecycle: 'exhausted' }],
       settings: { [SETTING_KEYS.linkedinExpireReplyAfterDays]: 'banana' },
     });
 

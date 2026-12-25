@@ -98,6 +98,12 @@ const DEFAULT_LINKEDIN_FOLLOWUP_TEMPLATE = `Hi {{outreachEmployeeName}},
 
 I wanted to follow up on the {{jobTitle}} and see if there's any update. Still very keen on the role.`;
 
+/** Round 2 — the graceful closer (Dec 25 2026, her approved wording). A
+ *  different message from round 1 on purpose: repeating the same "any
+ *  update?" text reads as a bot. Round 2 removes pressure and gives an
+ *  easy out, which converts best as a final touch. */
+const DEFAULT_LINKEDIN_FOLLOWUP_TEMPLATE_2 = `Hi {{outreachEmployeeName}}, just one last nudge on the {{jobTitle}} role at {{companyName}} — no worries at all if you can't help with this one. Thanks either way!`;
+
 // ─── known keys (export for use elsewhere) ──────────────────────────────────
 
 export const SETTING_KEYS = {
@@ -110,6 +116,8 @@ export const SETTING_KEYS = {
 
   // ─ D11 LinkedIn automation (design.md § 11, tasks.md § 8.1) ─
   linkedinFollowupTemplate: 'linkedin.followup_template',
+  /** Round-2 follow-up (the final, softer nudge — max 2 rounds total). */
+  linkedinFollowupTemplate2: 'linkedin.followup_template_2',
   linkedinAutomationEnabled: 'linkedin.automation_enabled',
   linkedinAutomationPausedReason: 'linkedin.automation_paused_reason',
   linkedinCapsConnectsPerDay: 'linkedin.caps.connects_per_day',
@@ -118,6 +126,8 @@ export const SETTING_KEYS = {
   linkedinCapsFollowupsPerDay: 'linkedin.caps.followups_per_day',
   linkedinSendWindow: 'linkedin.send_window',
   linkedinFollowupAfterBusinessDays: 'linkedin.followup_after_business_days',
+  /** Business days of silence AFTER follow-up 1 before round 2 drafts. */
+  linkedinFollowup2AfterBusinessDays: 'linkedin.followup2_after_business_days',
   /** The account's LinkedIn display name, used to attribute message blocks
    *  when parsing conversation text (§ 8.5). Seeded empty; the poller
    *  resolves it once via get_my_profile and stores it here. Editable in
@@ -178,8 +188,15 @@ export async function seedDefaultSettings(): Promise<void> {
     { key: SETTING_KEYS.linkedinCapsConnectsPerWeek, value: '40' },
     { key: SETTING_KEYS.linkedinCapsDmsPerDay, value: '10' },
     { key: SETTING_KEYS.linkedinCapsFollowupsPerDay, value: '10' },
+    {
+      key: SETTING_KEYS.linkedinFollowupTemplate2,
+      value: DEFAULT_LINKEDIN_FOLLOWUP_TEMPLATE_2,
+    },
     { key: SETTING_KEYS.linkedinSendWindow, value: '09:30-19:30' },
     { key: SETTING_KEYS.linkedinFollowupAfterBusinessDays, value: '3' },
+    // Round 2 waits longer than round 1 (3bd then 5bd) — a widening gap
+    // reads less mechanical than a fixed drumbeat.
+    { key: SETTING_KEYS.linkedinFollowup2AfterBusinessDays, value: '5' },
     // Empty on purpose — resolved from the live LinkedIn session by the
     // poller (get_my_profile), never guessed.
     { key: SETTING_KEYS.linkedinSelfDisplayName, value: '' },

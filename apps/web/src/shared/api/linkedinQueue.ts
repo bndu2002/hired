@@ -56,6 +56,10 @@ const NeedsReviewItemSchema = ConnectItemSchema.extend({
 const FollowupItemSchema = ConnectItemSchema.extend({
   draft: z.string(),
   dueAt: z.string().nullable(),
+  // Rounds (Dec 25 2026): "Follow-up 1 of 2". Defaults keep an older
+  // server payload parseable.
+  round: z.number().default(1),
+  maxRounds: z.number().default(2),
 });
 
 // A CONNECT_SENT contact that LinkedIn's own Sent-invitations ledger does

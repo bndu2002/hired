@@ -44,7 +44,7 @@ function makeFixture(
       for (const id of ids) {
         out.set(
           id,
-          lifecycleMap.get(id) ?? { state: 'none', lastDmSentAt: null },
+          lifecycleMap.get(id) ?? { state: 'none', lastDmSentAt: null, roundsSent: 0, lastFollowupSentAt: null },
         );
       }
       return out;
@@ -53,7 +53,7 @@ function makeFixture(
       events.push({ contactId, event });
       // Mirror reality: a followup_sent / skip ends the lifecycle.
       if (event.type === 'followup_sent') {
-        lifecycleMap.set(contactId, { state: 'sent' });
+        lifecycleMap.set(contactId, { state: 'exhausted' });
       }
       if (
         event.type === 'queue_skipped' &&
@@ -94,6 +94,7 @@ function dmSent(
 const APPROVED: FollowupLifecycle = {
   state: 'approved',
   approvedText: 'Hi Aviskha Kalita, I wanted to follow up…',
+  round: 1,
 };
 
 // ─── tests ──────────────────────────────────────────────────────────────────
@@ -102,7 +103,7 @@ describe('followup provider — nextDue', () => {
   it('returns null when no DM_SENT contact has an approved follow-up', async () => {
     const f = makeFixture(
       [dmSent(1)],
-      { 1: { state: 'drafted', renderedBody: 'x', dueAt: 'y' } },
+      { 1: { state: 'drafted', renderedBody: 'x', dueAt: 'y', round: 1 } },
       { sent: true },
     );
     const provider = createFollowupActionProvider(f.deps);
@@ -137,7 +138,7 @@ describe('followup provider — execute', () => {
     expect(f.events).toHaveLength(1);
     expect(f.events[0]?.event).toEqual({
       type: 'followup_sent',
-      payload: { via: 'linkedin_mcp' },
+      payload: { via: 'linkedin_mcp', round: 1 },
     });
     // Status untouched: the contact stays DM_SENT until a reply.
     expect(f.store.get(1)?.linkedinStatus).toBe('DM_SENT');
@@ -162,6 +163,7 @@ describe('followup provider — execute', () => {
     expect(f.events[0]?.event.payload).toEqual({
       via: 'linkedin_mcp',
       threadId: '2-new==',
+      round: 1,
     });
   });
 

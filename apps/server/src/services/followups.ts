@@ -4,19 +4,23 @@
  * Follow-ups are tracked as EVENTS ONLY — the contact's status stays
  * DM_SENT throughout (design.md § 6). The lifecycle per contact:
  *
- *   (none) → followup_drafted { renderedBody, dueAt }     [the detector]
- *          → followup_approved { approvedText }           [the human gate]
- *          → followup_sent { via }                        [the scheduler]
- *   any pre-sent step → queue_skipped { kind:'followup' } [dismissed]
+ *   (none) → followup_drafted { renderedBody, dueAt, round } [the detector]
+ *          → followup_approved { approvedText }              [the human gate]
+ *          → followup_sent { via, round }                    [the scheduler]
+ *   any pre-sent step → queue_skipped { kind:'followup' }    [dismissed]
  *
- * One follow-up per contact in v1 — any followup event (even a dismissal)
- * means the detector never drafts another. A reply ends everything: the
- * contact leaves DM_SENT and falls out of every query here.
+ * MAX TWO ROUNDS per contact (Dec 25 2026 — her locked policy): round 1
+ * after `linkedin.followup_after_business_days` (3) business days from the
+ * DM, round 2 after `linkedin.followup2_after_business_days` (5) business
+ * days from round 1's send, each with its OWN template (repeating the same
+ * "any update?" text reads as a bot; round 2 is the softer closer). After
+ * round 2 the lifecycle is exhausted; the 14-day expiry sweep closes the
+ * contact out. A dismissal at ANY point means "stop following up with this
+ * person" — terminal across rounds, not a skip of one round. A reply ends
+ * everything: the contact leaves DM_SENT and falls out of every query here.
  *
  * The detector runs inside the MCP poller's cycle (pure DB work; no MCP
- * calls). The cadence is `linkedin.followup_after_business_days` (seeded
- * '3' — Vandana's confirmed number) counted in business days from the last
- * `linkedin_dm_sent` event.
+ * calls).
  */
 
 import type { EventRow, LinkedinStatus } from '@hired/types';
@@ -33,6 +37,10 @@ import { logger } from '../logger.js';
 import { SETTING_KEYS } from './settingsSeeder.js';
 
 const DEFAULT_FOLLOWUP_AFTER_BUSINESS_DAYS = 3;
+const DEFAULT_FOLLOWUP2_AFTER_BUSINESS_DAYS = 5;
+/** Hard ceiling on touches after the DM. Two is persistence; three is
+ *  pestering — and other contacts of hers work at the same company. */
+export const MAX_FOLLOWUP_ROUNDS = 2;
 
 /** Every event type the lifecycle reducer needs to see. */
 export const FOLLOWUP_LIFECYCLE_EVENT_TYPES = [
@@ -46,38 +54,66 @@ export const FOLLOWUP_LIFECYCLE_EVENT_TYPES = [
 // ─── lifecycle reducer (pure) ────────────────────────────────────────────────
 
 export type FollowupLifecycle =
-  | { readonly state: 'none'; readonly lastDmSentAt: Date | null }
+  | {
+      readonly state: 'none';
+      readonly lastDmSentAt: Date | null;
+      /** Rounds already sent (0 or 1 here; 2 becomes 'exhausted'). */
+      readonly roundsSent: number;
+      /** When the latest follow-up went out — round 2's cadence anchor. */
+      readonly lastFollowupSentAt: Date | null;
+    }
   | {
       readonly state: 'drafted';
       readonly renderedBody: string;
       readonly dueAt: string;
+      /** Which touch this draft is (1-based). */
+      readonly round: number;
     }
-  | { readonly state: 'approved'; readonly approvedText: string }
-  | { readonly state: 'sent' }
+  | {
+      readonly state: 'approved';
+      readonly approvedText: string;
+      readonly round: number;
+    }
+  | { readonly state: 'exhausted' }
   | { readonly state: 'dismissed' };
 
 /**
  * Reduce one contact's (chronological) events to their follow-up lifecycle
- * state. Dismissal and send are terminal (one follow-up per contact, v1).
+ * state. Dismissal is terminal across rounds; a send returns the lifecycle
+ * to 'none' with the round counted, until MAX_FOLLOWUP_ROUNDS makes it
+ * 'exhausted'.
  */
 export function reduceFollowupLifecycle(
   events: readonly EventRow[],
 ): FollowupLifecycle {
-  let lifecycle: FollowupLifecycle = { state: 'none', lastDmSentAt: null };
+  let lifecycle: FollowupLifecycle = {
+    state: 'none',
+    lastDmSentAt: null,
+    roundsSent: 0,
+    lastFollowupSentAt: null,
+  };
+  let roundsSent = 0;
   for (const e of events) {
-    if (lifecycle.state === 'sent' || lifecycle.state === 'dismissed') break;
+    if (lifecycle.state === 'exhausted' || lifecycle.state === 'dismissed') {
+      break;
+    }
     switch (e.eventType) {
       case 'linkedin_dm_sent':
         if (lifecycle.state === 'none') {
-          lifecycle = { state: 'none', lastDmSentAt: new Date(e.createdAt) };
+          lifecycle = { ...lifecycle, lastDmSentAt: new Date(e.createdAt) };
         }
         break;
       case 'followup_drafted': {
-        const p = e.payload as { renderedBody?: string; dueAt?: string };
+        const p = e.payload as {
+          renderedBody?: string;
+          dueAt?: string;
+          round?: number;
+        };
         lifecycle = {
           state: 'drafted',
           renderedBody: typeof p.renderedBody === 'string' ? p.renderedBody : '',
           dueAt: typeof p.dueAt === 'string' ? p.dueAt : e.createdAt,
+          round: typeof p.round === 'number' ? p.round : roundsSent + 1,
         };
         break;
       }
@@ -86,11 +122,22 @@ export function reduceFollowupLifecycle(
         lifecycle = {
           state: 'approved',
           approvedText: typeof p.approvedText === 'string' ? p.approvedText : '',
+          round:
+            lifecycle.state === 'drafted' ? lifecycle.round : roundsSent + 1,
         };
         break;
       }
       case 'followup_sent':
-        lifecycle = { state: 'sent' };
+        roundsSent += 1;
+        lifecycle =
+          roundsSent >= MAX_FOLLOWUP_ROUNDS
+            ? { state: 'exhausted' }
+            : {
+                state: 'none',
+                lastDmSentAt: null,
+                roundsSent,
+                lastFollowupSentAt: new Date(e.createdAt),
+              };
         break;
       case 'queue_skipped':
         if ((e.payload as { kind?: string }).kind === 'followup') {
@@ -127,10 +174,20 @@ export async function lifecyclesFor(
 
 // ─── the detector ────────────────────────────────────────────────────────────
 
+async function cadenceSetting(key: string, fallback: number): Promise<number> {
+  const raw = await settingRepo.get(key);
+  const parsed = Number.parseInt(raw?.value ?? '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 /**
- * Draft follow-ups for every DM_SENT contact whose cadence has elapsed and
- * who has no follow-up history. Pure DB work — safe to run from the poller
- * cycle. Returns how many drafts were written.
+ * Draft follow-ups for every DM_SENT contact whose round's cadence has
+ * elapsed. Pure DB work — safe to run from the poller cycle. Returns how
+ * many drafts were written.
+ *
+ * Round 1 anchors on the DM send; round 2 anchors on round 1's send and
+ * uses its own (softer) template. 'exhausted'/'dismissed' lifecycles are
+ * never drafted again.
  *
  * Render failures (missing template/run/job, unresolved vars) are logged
  * and skipped — the next cycle retries, nothing is ever guessed.
@@ -139,32 +196,46 @@ export async function detectAndDraftFollowups(now = new Date()): Promise<number>
   const contacts = await contactRepo.listByLinkedinStatus('DM_SENT');
   if (contacts.length === 0) return 0;
 
-  const cadenceRaw = await settingRepo.get(
-    SETTING_KEYS.linkedinFollowupAfterBusinessDays,
-  );
-  const parsed = Number.parseInt(cadenceRaw?.value ?? '', 10);
-  const businessDays =
-    Number.isFinite(parsed) && parsed > 0
-      ? parsed
-      : DEFAULT_FOLLOWUP_AFTER_BUSINESS_DAYS;
+  const [round1Days, round2Days] = await Promise.all([
+    cadenceSetting(
+      SETTING_KEYS.linkedinFollowupAfterBusinessDays,
+      DEFAULT_FOLLOWUP_AFTER_BUSINESS_DAYS,
+    ),
+    cadenceSetting(
+      SETTING_KEYS.linkedinFollowup2AfterBusinessDays,
+      DEFAULT_FOLLOWUP2_AFTER_BUSINESS_DAYS,
+    ),
+  ]);
 
   const lifecycles = await lifecyclesFor(contacts.map((c) => c.id));
   let drafted = 0;
 
   for (const contact of contacts) {
     const lifecycle = lifecycles.get(contact.id);
-    if (!lifecycle || lifecycle.state !== 'none') continue; // one per contact
-    if (!lifecycle.lastDmSentAt) {
-      // DM_SENT with no linkedin_dm_sent event — status cache drift; loud.
+    if (!lifecycle || lifecycle.state !== 'none') continue;
+
+    const round = lifecycle.roundsSent + 1;
+    const anchor =
+      round === 1 ? lifecycle.lastDmSentAt : lifecycle.lastFollowupSentAt;
+    if (!anchor) {
+      // Round 1 with no linkedin_dm_sent event — status cache drift; loud.
+      // (Round 2's anchor is set by the reducer itself, so it never lands
+      // here.)
       logger.warn(
-        { contactId: contact.id },
-        'followups: DM_SENT contact has no linkedin_dm_sent event — skipping',
+        { contactId: contact.id, round },
+        'followups: contact has no cadence anchor event — skipping',
       );
       continue;
     }
-    if (!isFollowupDue(lifecycle.lastDmSentAt, businessDays, now)) continue;
+    const businessDays = round === 1 ? round1Days : round2Days;
+    if (!isFollowupDue(anchor, businessDays, now)) continue;
 
-    const body = await renderFollowupBody(contact.id, contact.runId, contact.name);
+    const body = await renderFollowupBody(
+      contact.id,
+      contact.runId,
+      contact.name,
+      round,
+    );
     if (body === null) continue;
 
     await eventRepo.append(
@@ -172,11 +243,12 @@ export async function detectAndDraftFollowups(now = new Date()): Promise<number>
       makeEvent('followup_drafted', {
         renderedBody: body,
         dueAt: now.toISOString(),
+        round,
       }),
     );
     drafted += 1;
     logger.info(
-      { contactId: contact.id, businessDays },
+      { contactId: contact.id, round, businessDays },
       'followups: follow-up drafted, awaiting approval',
     );
   }
@@ -187,11 +259,16 @@ async function renderFollowupBody(
   contactId: number,
   runId: number,
   contactName: string,
+  round: number,
 ): Promise<string | null> {
-  const template = await settingRepo.get(SETTING_KEYS.linkedinFollowupTemplate);
+  const templateKey =
+    round === 1
+      ? SETTING_KEYS.linkedinFollowupTemplate
+      : SETTING_KEYS.linkedinFollowupTemplate2;
+  const template = await settingRepo.get(templateKey);
   if (!template || !template.value.trim()) {
     logger.warn(
-      { contactId, key: SETTING_KEYS.linkedinFollowupTemplate },
+      { contactId, key: templateKey },
       'followups: template setting missing or empty — skipping',
     );
     return null;
@@ -328,6 +405,9 @@ export interface FollowupQueueItem {
   readonly jobTitle: string;
   readonly draft: string;
   readonly dueAt: string | null;
+  /** Which touch this is — "Follow-up 1 of 2" on the card. */
+  readonly round: number;
+  readonly maxRounds: number;
 }
 
 /**
@@ -358,9 +438,21 @@ export async function listFollowupQueue(): Promise<{
       jobTitle: r.job.jobTitle,
     };
     if (lifecycle.state === 'drafted') {
-      drafts.push({ ...base, draft: lifecycle.renderedBody, dueAt: lifecycle.dueAt });
+      drafts.push({
+        ...base,
+        draft: lifecycle.renderedBody,
+        dueAt: lifecycle.dueAt,
+        round: lifecycle.round,
+        maxRounds: MAX_FOLLOWUP_ROUNDS,
+      });
     } else if (lifecycle.state === 'approved') {
-      approved.push({ ...base, draft: lifecycle.approvedText, dueAt: null });
+      approved.push({
+        ...base,
+        draft: lifecycle.approvedText,
+        dueAt: null,
+        round: lifecycle.round,
+        maxRounds: MAX_FOLLOWUP_ROUNDS,
+      });
     }
   }
   return { drafts, approved };

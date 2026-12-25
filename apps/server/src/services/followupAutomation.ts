@@ -174,12 +174,11 @@ function makeFollowupAction(
               : undefined;
           await deps.appendEvent(
             contactId,
-            makeEvent(
-              'followup_sent',
-              threadId !== undefined
-                ? { via: 'linkedin_mcp', threadId }
-                : { via: 'linkedin_mcp' },
-            ),
+            makeEvent('followup_sent', {
+              via: 'linkedin_mcp',
+              ...(threadId !== undefined ? { threadId } : {}),
+              round: lifecycle.round,
+            }),
           );
           if (threadId !== undefined && threadId !== contact.linkedinThreadId) {
             await deps.updateLinkedinThreadId(contactId, threadId);
