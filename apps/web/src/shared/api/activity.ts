@@ -240,6 +240,29 @@ export function useSendReply(): UseMutationResult<unknown, Error, SendReplyInput
   });
 }
 
+const SuggestReplySchema = z.object({
+  contactId: z.number(),
+  suggestion: z.string(),
+});
+
+/** POST /api/activity/contacts/:contactId/suggest-reply — on-demand LLM
+ *  draft of the next reply; lands in the composer, sends nothing. */
+export function useSuggestReply(): UseMutationResult<
+  z.infer<typeof SuggestReplySchema>,
+  Error,
+  { contactId: number }
+> {
+  return useMutation({
+    mutationFn: async (input) => {
+      const raw = await apiFetch<unknown>(
+        `/api/activity/contacts/${input.contactId}/suggest-reply`,
+        { method: 'POST', body: {} },
+      );
+      return SuggestReplySchema.parse(raw);
+    },
+  });
+}
+
 /** PATCH /api/activity/:runId — toggle the run's interview flag. */
 export function useMarkInterview(): UseMutationResult<
   unknown,

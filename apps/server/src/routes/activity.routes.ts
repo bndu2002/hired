@@ -136,6 +136,47 @@ activityRouter.post('/contacts/:contactId/reply', async (req, res, next) => {
   }
 });
 
+// ─── POST /api/activity/contacts/:contactId/suggest-reply ───────────────────
+// On-demand LLM draft of the next reply, from the stored thread. A
+// suggestion only: lands in the editable composer, sends nothing.
+
+activityRouter.post(
+  '/contacts/:contactId/suggest-reply',
+  async (req, res, next) => {
+    try {
+      const contactId = contactIdSchema.safeParse(req.params['contactId']);
+      if (!contactId.success) {
+        res.status(400).json({ error: 'invalid_contact_id' });
+        return;
+      }
+      const { suggestReply } = await import('../services/conversationSuggest.js');
+      const result = await suggestReply(contactId.data);
+      switch (result.status) {
+        case 'ok':
+          res.json({ contactId: result.contactId, suggestion: result.suggestion });
+          return;
+        case 'contact_not_found':
+          res.status(404).json({ error: 'contact_not_found' });
+          return;
+        case 'illegal_state':
+          res.status(409).json({ error: 'illegal_state', reason: result.reason });
+          return;
+        case 'unavailable':
+          res.status(502).json({ error: 'unavailable', reason: result.reason });
+          return;
+        default: {
+          const _exhaustive: never = result;
+          void _exhaustive;
+          res.status(500).json({ error: 'internal_error' });
+          return;
+        }
+      }
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 activityRouter.patch('/:runId', async (req, res, next) => {
   try {
     const runId = runIdSchema.safeParse(req.params['runId']);

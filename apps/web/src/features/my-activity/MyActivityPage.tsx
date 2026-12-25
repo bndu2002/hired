@@ -21,6 +21,7 @@ import {
   useMarkInterview,
   useSendReply,
   useSetThreadWatch,
+  useSuggestReply,
   type ActivityContact,
   type ActivityJob,
   type LinkedinStatus,
@@ -1432,6 +1433,7 @@ function ReplyComposer({
   readonly contactName: string;
 }) {
   const sendReply = useSendReply();
+  const suggest = useSuggestReply();
   const [text, setText] = useState('');
 
   return (
@@ -1463,6 +1465,25 @@ function ReplyComposer({
           )}
           {sendReply.isPending ? 'Sending…' : 'Send reply'}
         </button>
+        <button
+          type="button"
+          disabled={suggest.isPending || sendReply.isPending}
+          onClick={() =>
+            suggest.mutate(
+              { contactId },
+              { onSuccess: (r) => setText(r.suggestion) },
+            )
+          }
+          className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          title="Draft a reply from this conversation — it fills the box for you to edit; nothing is sent."
+        >
+          {suggest.isPending ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Zap className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
+          )}
+          {suggest.isPending ? 'Drafting…' : 'Suggest'}
+        </button>
         <span className="text-[11px] text-slate-400">
           Sends into this LinkedIn thread exactly as written.
         </span>
@@ -1470,6 +1491,12 @@ function ReplyComposer({
       {sendReply.isError && (
         <div className="mt-1.5 rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] text-red-800">
           Send failed: {sendReply.error.message}
+        </div>
+      )}
+      {suggest.isError && (
+        <div className="mt-1.5 text-[11px] text-slate-500">
+          Couldn&apos;t draft a suggestion right now — write it yourself or try
+          again.
         </div>
       )}
       {sendReply.isSuccess && !sendReply.isPending && (
