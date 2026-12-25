@@ -186,17 +186,18 @@ function buildUserPrompt(input: {
   limit: number;
 }): string {
   const rolesList = input.roles.join(', ');
-  // Preferences order the list; only the employer rule filters — same
-  // prompt as the OpenAI adapter (see its comment for the KBM Resorts
-  // failure that forced the widening).
-  const geoPreference = input.country
-    ? `; (b) profiles located in ${input.country}`
+  // Roles are a preference; employer and location are hard rules — same
+  // prompt as the OpenAI adapter (see its comment for the live failures
+  // behind the role widening and her "Indian contacts only" rule).
+  const geoRule = input.country
+    ? `\n2. Location: the person's profile location must be in ${input.country}.`
     : '';
   return `Find ${input.limit} public LinkedIn profiles of people whose CURRENT employer is exactly "${input.companyName}".
 
-HARD RULE — exclude anyone whose employer is a similarly-named but DIFFERENT company: "${input.companyName} Lab", "${input.companyName} Labs", "${input.companyName} Consulting" or any other variant does NOT count.
+HARD RULES —
+1. Employer: exclude anyone whose employer is a similarly-named but DIFFERENT company: "${input.companyName} Lab", "${input.companyName} Labs", "${input.companyName} Consulting" or any other variant does NOT count.${geoRule}
 
-PREFER, in order: (a) people in these roles: ${rolesList}${geoPreference}. These are preferences, NOT filters — when preferred matches run out, fill the remaining slots with current employees of "${input.companyName}" in ANY role, located ANYWHERE. Any employee can pass along a referral.
+PREFER people in these roles: ${rolesList}. Roles are a preference, NOT a filter — when preferred matches run out, fill the remaining slots with current employees of "${input.companyName}" in ANY role or department. Any employee can pass along a referral.
 
 Return for each person: name, role, location, linkedin.com/in/ profile URL, and current_company (the employer name exactly as their profile or source states it).`;
 }
