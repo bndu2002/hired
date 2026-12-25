@@ -11,6 +11,7 @@ import {
   Mail,
   Pause,
   Search,
+  Send,
   User,
   Users,
   Zap,
@@ -18,7 +19,9 @@ import {
 import {
   useActivity,
   useMarkInterview,
+  useSendReply,
   useSetThreadWatch,
+  useSuggestReply,
   type ActivityContact,
   type ActivityJob,
   type LinkedinStatus,
@@ -1393,6 +1396,13 @@ function ReplyCard({ contact }: { readonly contact: ActivityContact }) {
           )}
 
           {reply.threadId && (
+            <ReplyComposer
+              contactId={contact.contactId}
+              contactName={contact.name}
+            />
+          )}
+
+          {reply.threadId && (
             <a
               href={`https://www.linkedin.com/messaging/thread/${encodeURIComponent(reply.threadId)}/`}
               target="_blank"
@@ -1403,6 +1413,95 @@ function ReplyCard({ contact }: { readonly contact: ActivityContact }) {
               View thread on LinkedIn
             </a>
           )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Phase 9 assisted reply (Dec 25 2026): one box, one button. You write the
+ * exact message; the agent delivers it into this thread — nothing else is
+ * added or changed. Kept deliberately minimal (her UX rule: simple, no
+ * clutter, intent obvious).
+ */
+function ReplyComposer({
+  contactId,
+  contactName,
+}: {
+  readonly contactId: number;
+  readonly contactName: string;
+}) {
+  const sendReply = useSendReply();
+  const suggest = useSuggestReply();
+  const [text, setText] = useState('');
+
+  return (
+    <div className="mt-3 border-t border-slate-200 pt-3">
+      <textarea
+        className="w-full resize-y rounded-md border border-slate-300 bg-white p-2.5 text-xs leading-relaxed text-slate-800 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none"
+        rows={2}
+        placeholder={`Reply to ${contactName}…`}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        aria-label={`Reply to ${contactName}`}
+      />
+      <div className="mt-1.5 flex items-center gap-2">
+        <button
+          type="button"
+          disabled={sendReply.isPending || !text.trim()}
+          onClick={() =>
+            sendReply.mutate(
+              { contactId, text: text.trim() },
+              { onSuccess: () => setText('') },
+            )
+          }
+          className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+        >
+          {sendReply.isPending ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          {sendReply.isPending ? 'Sending…' : 'Send reply'}
+        </button>
+        <button
+          type="button"
+          disabled={suggest.isPending || sendReply.isPending}
+          onClick={() =>
+            suggest.mutate(
+              { contactId },
+              { onSuccess: (r) => setText(r.suggestion) },
+            )
+          }
+          className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          title="Draft a reply from this conversation — it fills the box for you to edit; nothing is sent."
+        >
+          {suggest.isPending ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Zap className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
+          )}
+          {suggest.isPending ? 'Drafting…' : 'Suggest'}
+        </button>
+        <span className="text-[11px] text-slate-400">
+          Sends into this LinkedIn thread exactly as written.
+        </span>
+      </div>
+      {sendReply.isError && (
+        <div className="mt-1.5 rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] text-red-800">
+          Send failed: {sendReply.error.message}
+        </div>
+      )}
+      {suggest.isError && (
+        <div className="mt-1.5 text-[11px] text-slate-500">
+          Couldn&apos;t draft a suggestion right now — write it yourself or try
+          again.
+        </div>
+      )}
+      {sendReply.isSuccess && !sendReply.isPending && (
+        <div className="mt-1.5 text-[11px] font-medium text-emerald-700">
+          ✓ Sent — it will appear in the thread above in a moment.
         </div>
       )}
     </div>

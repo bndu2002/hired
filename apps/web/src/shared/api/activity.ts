@@ -217,6 +217,52 @@ export function useSetThreadWatch(): UseMutationResult<
   });
 }
 
+// ─── assisted reply (Phase 9, Dec 25 2026) ──────────────────────────────────
+
+export interface SendReplyInput {
+  readonly contactId: number;
+  readonly text: string;
+}
+
+/** POST /api/activity/contacts/:contactId/reply — she authors the exact
+ *  text, the agent delivers it into the stored LinkedIn thread. */
+export function useSendReply(): UseMutationResult<unknown, Error, SendReplyInput> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input) =>
+      apiFetch<unknown>(`/api/activity/contacts/${input.contactId}/reply`, {
+        method: 'POST',
+        body: { text: input.text },
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: activityKeys.all });
+    },
+  });
+}
+
+const SuggestReplySchema = z.object({
+  contactId: z.number(),
+  suggestion: z.string(),
+});
+
+/** POST /api/activity/contacts/:contactId/suggest-reply — on-demand LLM
+ *  draft of the next reply; lands in the composer, sends nothing. */
+export function useSuggestReply(): UseMutationResult<
+  z.infer<typeof SuggestReplySchema>,
+  Error,
+  { contactId: number }
+> {
+  return useMutation({
+    mutationFn: async (input) => {
+      const raw = await apiFetch<unknown>(
+        `/api/activity/contacts/${input.contactId}/suggest-reply`,
+        { method: 'POST', body: {} },
+      );
+      return SuggestReplySchema.parse(raw);
+    },
+  });
+}
+
 /** PATCH /api/activity/:runId — toggle the run's interview flag. */
 export function useMarkInterview(): UseMutationResult<
   unknown,

@@ -146,6 +146,7 @@ export const TIMELINE_EVENT_TYPES: readonly EventType[] = [
   'reply_classified',
   'marked_as_interview',
   'nudge_sent',
+  'assisted_reply_sent',
 ] as const;
 
 // ─── row-to-view mappers ───────────────────────────────────────────────────
