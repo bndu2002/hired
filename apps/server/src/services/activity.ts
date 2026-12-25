@@ -40,6 +40,7 @@ import {
   parseThreadMessages,
   type ThreadMessage,
 } from '../core/linkedinMcpParsers.js';
+import { computeWatchState } from '../core/threadWatch.js';
 import { logger } from '../logger.js';
 import { SETTING_KEYS } from './settingsSeeder.js';
 
@@ -91,6 +92,13 @@ export interface ActivityContactView {
   readonly intentLabel: string | null;
   /** Null until the contact has replied on some channel. */
   readonly reply: ContactReplyView | null;
+  /** Thread-watch state (Dec 25 2026): whether the agent keeps re-reading
+   *  this conversation, and why. Null until the contact is REPLIED. */
+  readonly threadWatch: {
+    readonly watched: boolean;
+    readonly mode: 'auto' | 'manual';
+    readonly reason: string;
+  } | null;
   /**
    * Rendered LinkedIn DM text, when auto-draft (or reconciler) has
    * populated it. Null until a draft exists. The message viewer uses this
@@ -179,6 +187,11 @@ function eventToTimelineEntry(
       return {
         channel: 'linkedin',
         entry: { label: 'Follow-up', at, tone: 'done' },
+      };
+    case 'nudge_sent':
+      return {
+        channel: 'linkedin',
+        entry: { label: 'Nudge sent', at, tone: 'done' },
       };
     case 'gmail_sent':
       return {
@@ -360,7 +373,31 @@ export async function listActivity(): Promise<ActivityResponse> {
     { linkedin: TimelineEntry[]; gmail: TimelineEntry[] }
   >();
   const replyByContact = new Map<number, ContactReplyView>();
+  // Per-contact event streams for the thread-watch state (Dec 25 2026).
+  const watchEventsByContact = new Map<number, ActivityEvent[]>();
   for (const event of events) {
+    if (
+      event.eventType === 'reply_received' ||
+      event.eventType === 'reply_classified' ||
+      event.eventType === 'marked_as_interview' ||
+      event.eventType === 'thread_watch_set'
+    ) {
+      const list = watchEventsByContact.get(event.contactId) ?? [];
+      list.push(event);
+      watchEventsByContact.set(event.contactId, list);
+    }
+    if (event.eventType === 'thread_snapshot_updated') {
+      // Our own side changed (e.g. she replied manually): refresh the
+      // stored thread view without counting a reply.
+      const p = event.payload as { threadSnapshot?: string };
+      const prev = replyByContact.get(event.contactId);
+      if (prev && typeof p.threadSnapshot === 'string' && p.threadSnapshot) {
+        replyByContact.set(event.contactId, {
+          ...prev,
+          threadSnapshot: p.threadSnapshot,
+        });
+      }
+    }
     if (event.eventType === 'reply_received') {
       const p = event.payload as {
         snippet?: string;
@@ -499,6 +536,20 @@ export async function listActivity(): Promise<ActivityResponse> {
         }
       }
 
+      // Thread-watch pill (Dec 25 2026): only meaningful once replied.
+      let threadWatch: ActivityContactView['threadWatch'] = null;
+      if (rep.linkedinStatus === 'REPLIED') {
+        const watchEvents = bucket.flatMap(
+          (c) => watchEventsByContact.get(c.id) ?? [],
+        );
+        const state = computeWatchState(watchEvents, new Date());
+        threadWatch = {
+          watched: state.watched,
+          mode: state.mode,
+          reason: state.reason,
+        };
+      }
+
       contactViews.push({
         contactId: rep.id,
         name: rep.name,
@@ -514,6 +565,7 @@ export async function listActivity(): Promise<ActivityResponse> {
         intentLabel: rep.intentLabel,
         reply,
         linkedinDmDraft: rep.linkedinDmDraft,
+        threadWatch,
         timeline,
       });
     }

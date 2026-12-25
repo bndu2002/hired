@@ -18,6 +18,7 @@ import {
 import {
   useActivity,
   useMarkInterview,
+  useSetThreadWatch,
   type ActivityContact,
   type ActivityJob,
   type LinkedinStatus,
@@ -1184,6 +1185,55 @@ function formatShortDate(iso: string): string {
 }
 
 /**
+ * Thread-watch pill + toggle (Dec 25 2026). Shows whether the agent keeps
+ * re-reading this conversation and why; the button flips it manually (the
+ * latest manual choice beats the auto rules in both directions).
+ */
+function ThreadWatchPill({ contact }: { readonly contact: ActivityContact }) {
+  const setWatch = useSetThreadWatch();
+  const watch = contact.threadWatch;
+  if (!watch) return null;
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <span
+        className={
+          'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ' +
+          (watch.watched
+            ? 'bg-emerald-100 text-emerald-800'
+            : 'bg-slate-100 text-slate-500')
+        }
+        title={`${watch.reason} (${watch.mode})`}
+      >
+        {watch.watched ? '👁 Watching thread' : 'Not watching'}
+        <span className="font-medium normal-case tracking-normal">
+          · {watch.reason}
+        </span>
+      </span>
+      <button
+        type="button"
+        disabled={setWatch.isPending}
+        onClick={() =>
+          setWatch.mutate({ contactId: contact.contactId, on: !watch.watched })
+        }
+        className="text-[11px] font-semibold text-sky-700 underline-offset-2 hover:underline disabled:opacity-50"
+        title={
+          watch.watched
+            ? 'Stop re-reading this conversation for new messages.'
+            : 'Resume re-reading this conversation for new messages.'
+        }
+      >
+        {setWatch.isPending
+          ? 'Saving…'
+          : watch.watched
+            ? 'Stop watching'
+            : 'Watch again'}
+      </button>
+    </div>
+  );
+}
+
+/**
  * One recruiter's reply card, Happy-style: channel avatar, name + sentiment
  * pill, contact links, REPLY INTENT chip, "N messages · Last reply", and
  * the expandable thread box.
@@ -1256,6 +1306,8 @@ function ReplyCard({ contact }: { readonly contact: ActivityContact }) {
             {reply.count} {reply.count === 1 ? 'message' : 'messages'} · Last
             reply {formatShortDate(reply.lastAt)}
           </div>
+
+          <ThreadWatchPill contact={contact} />
         </div>
 
         {hasThread && (

@@ -53,8 +53,9 @@ function defaultDeps(): OpenAiClassifyDeps {
 
 // ─── Responses API text extraction ───────────────────────────────────────────
 
-/** Pull the assistant's output text out of a Responses API payload. */
-function extractResponseText(body: unknown): string | null {
+/** Pull the assistant's output text out of a Responses API payload.
+ *  Exported for the nudge drafter, which uses the same API shape. */
+export function extractResponseText(body: unknown): string | null {
   const parsed = z
     .object({
       output_text: z.string().optional(),

@@ -268,7 +268,9 @@ export class LinkedInAutomationScheduler {
             SETTING_KEYS.linkedinCapsFollowupsPerDay,
             DEFAULT_CAPS.followupsPerDay,
           ),
-          this.deps.countAutomatedSince(['followup_sent'], dayStart),
+          // Contextual nudges (Dec 25 2026) share this cap: one daily
+          // budget for every "bump a silent thread" message.
+          this.deps.countAutomatedSince(['followup_sent', 'nudge_sent'], dayStart),
         ]);
         return { usedToday, dayLimit };
       }

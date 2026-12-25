@@ -14,6 +14,7 @@
 import { type Router as RouterType, Router } from 'express';
 import { z } from 'zod';
 import { logger } from '../logger.js';
+import { listNudgeQueue } from '../services/conversationNudge.js';
 import { listFollowupQueue } from '../services/followups.js';
 import * as linkedinQueue from '../services/linkedinQueue.js';
 
@@ -23,7 +24,7 @@ export const linkedinQueueRouter: RouterType = Router();
 
 linkedinQueueRouter.get('/', async (_req, res, next) => {
   try {
-    const [connect, dm, approvedDm, followups, needsReview, unverifiedSends] =
+    const [connect, dm, approvedDm, followups, needsReview, unverifiedSends, nudges] =
       await Promise.all([
         linkedinQueue.listConnect(),
         linkedinQueue.listDm(),
@@ -31,6 +32,7 @@ linkedinQueueRouter.get('/', async (_req, res, next) => {
         listFollowupQueue(),
         linkedinQueue.listNeedsReview(),
         linkedinQueue.listUnverifiedSends(),
+        listNudgeQueue(),
       ]);
     res.json({
       connect,
@@ -40,6 +42,8 @@ linkedinQueueRouter.get('/', async (_req, res, next) => {
       approvedFollowups: followups.approved,
       needsReview,
       unverifiedSends,
+      nudgeDrafts: nudges.drafts,
+      approvedNudges: nudges.approved,
     });
   } catch (err) {
     next(err);

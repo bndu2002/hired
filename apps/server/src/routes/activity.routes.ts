@@ -11,6 +11,9 @@
 
 import { type Router as RouterType, Router } from 'express';
 import { z } from 'zod';
+import { makeEvent } from '../core/events.js';
+import * as contactRepo from '../db/repositories/contact.repo.js';
+import * as eventRepo from '../db/repositories/event.repo.js';
 import * as runRepo from '../db/repositories/run.repo.js';
 import * as activityService from '../services/activity.js';
 
@@ -29,6 +32,53 @@ activityRouter.get('/', async (_req, res, next) => {
 
 const patchBodySchema = z.object({ markedAsInterview: z.boolean() });
 const runIdSchema = z.coerce.number().int().positive();
+
+// ─── POST /api/activity/contacts/:contactId/thread-watch ────────────────────
+// Manual thread-watch override (Dec 25 2026): latest user toggle beats the
+// auto rules in both directions. Appends `thread_watch_set { via:'user' }`.
+
+const watchBodySchema = z.object({ on: z.boolean() });
+const contactIdSchema = z.coerce.number().int().positive();
+
+activityRouter.post(
+  '/contacts/:contactId/thread-watch',
+  async (req, res, next) => {
+    try {
+      const contactId = contactIdSchema.safeParse(req.params['contactId']);
+      if (!contactId.success) {
+        res.status(400).json({ error: 'invalid_contact_id' });
+        return;
+      }
+      const body = watchBodySchema.safeParse(req.body ?? {});
+      if (!body.success) {
+        res
+          .status(400)
+          .json({ error: 'invalid_payload', details: body.error.flatten() });
+        return;
+      }
+      const contact = await contactRepo.getById(contactId.data);
+      if (!contact) {
+        res.status(404).json({ error: 'contact_not_found' });
+        return;
+      }
+      if (contact.linkedinStatus !== 'REPLIED') {
+        res.status(409).json({
+          error: 'illegal_state',
+          currentStatus: contact.linkedinStatus,
+          message: 'thread watching applies to REPLIED contacts only',
+        });
+        return;
+      }
+      await eventRepo.append(
+        contact.id,
+        makeEvent('thread_watch_set', { on: body.data.on, via: 'user' }),
+      );
+      res.status(202).json({ contactId: contact.id, on: body.data.on });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 activityRouter.patch('/:runId', async (req, res, next) => {
   try {

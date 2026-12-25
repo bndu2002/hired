@@ -169,6 +169,42 @@ export interface EventPayloads {
     intent: string;
   };
 
+  // ── conversation watching (Dec 25 2026 — her locked policy) ──
+  /** Manual override of the thread-watch auto rules, or the automatic
+   *  re-arm when a stopped contact messages again. Latest event wins;
+   *  'user' beats the auto rules in BOTH directions. */
+  thread_watch_set: {
+    on: boolean;
+    via: 'user' | 'auto_reply_resume';
+    reason?: string;
+  };
+  /** The watch pass re-read a thread and only OUR side changed (no new
+   *  inbound): refresh the Responses tab's snapshot without recording a
+   *  reply. Fixes the Sathya gap — her own sent apology never showed. */
+  thread_snapshot_updated: {
+    threadId: string;
+    threadSnapshot: string;
+  };
+
+  // ── contextual nudges (stalled-positive threads — the Ganesh lane) ──
+  /** LLM-drafted, thread-aware bump for a watched REPLIED contact whose
+   *  conversation stalled. NEVER auto-sent: the human gate approves the
+   *  exact text like every message-bearing send. One nudge per stall —
+   *  drafting is blocked until a newer inbound message arrives. */
+  nudge_drafted: {
+    renderedBody: string;
+    /** Their last message at draft time — the card shows it above the
+     *  draft so wording AND timing can be judged together. */
+    basedOnSnippet: string;
+  };
+  nudge_approved: {
+    approvedText: string;
+  };
+  nudge_sent: {
+    via?: 'linkedin_mcp';
+    threadId?: string;
+  };
+
   // Follow-ups (D11 § 8.7 — tracked as events only; no status change, the
   // contact stays DM_SENT until REPLIED)
   followup_drafted: {
@@ -218,8 +254,10 @@ export interface EventPayloads {
   queue_skipped: {
     /** 'followup' dismisses a drafted/approved follow-up WITHOUT changing
      *  the contact's status (the contact stays DM_SENT; only the follow-up
-     *  lifecycle ends). 'connect'/'dm' flip the contact to SKIPPED. */
-    kind: 'connect' | 'dm' | 'followup';
+     *  lifecycle ends). 'nudge' does the same for a conversation nudge
+     *  (the contact stays REPLIED). 'connect'/'dm' flip the contact to
+     *  SKIPPED. */
+    kind: 'connect' | 'dm' | 'followup' | 'nudge';
     /** Why automation skipped it (the MCP status / human-readable cause);
      *  absent when the user clicked Skip themselves. */
     reason?: string;

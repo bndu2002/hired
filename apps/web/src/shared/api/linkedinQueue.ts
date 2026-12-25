@@ -70,6 +70,13 @@ const UnverifiedSendItemSchema = ConnectItemSchema.extend({
   profileDegree: z.string().optional(),
 });
 
+// A contextual nudge for a stalled replied thread (Dec 25 2026): drafted
+// by the LLM from the conversation itself, approval-gated like everything.
+const NudgeItemSchema = ConnectItemSchema.extend({
+  draft: z.string(),
+  basedOnSnippet: z.string().default(''),
+});
+
 const QueueResponseSchema = z.object({
   connect: z.array(ConnectItemSchema),
   dm: z.array(DmItemSchema),
@@ -83,11 +90,15 @@ const QueueResponseSchema = z.object({
   needsReview: z.array(NeedsReviewItemSchema).default([]),
   // Sends LinkedIn's ledger does not confirm (Dec 20 2026 reconciliation).
   unverifiedSends: z.array(UnverifiedSendItemSchema).default([]),
+  // Contextual nudges for stalled replied threads (Dec 25 2026).
+  nudgeDrafts: z.array(NudgeItemSchema).default([]),
+  approvedNudges: z.array(NudgeItemSchema).default([]),
 });
 
 export type FollowupItem = z.infer<typeof FollowupItemSchema>;
 export type NeedsReviewItem = z.infer<typeof NeedsReviewItemSchema>;
 export type UnverifiedSendItem = z.infer<typeof UnverifiedSendItemSchema>;
+export type NudgeItem = z.infer<typeof NudgeItemSchema>;
 
 export type QueueConnectItem = z.infer<typeof ConnectItemSchema>;
 export type QueueDmItem = z.infer<typeof DmItemSchema>;
