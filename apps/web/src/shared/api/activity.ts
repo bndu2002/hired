@@ -217,6 +217,29 @@ export function useSetThreadWatch(): UseMutationResult<
   });
 }
 
+// ─── assisted reply (Phase 9, Dec 25 2026) ──────────────────────────────────
+
+export interface SendReplyInput {
+  readonly contactId: number;
+  readonly text: string;
+}
+
+/** POST /api/activity/contacts/:contactId/reply — she authors the exact
+ *  text, the agent delivers it into the stored LinkedIn thread. */
+export function useSendReply(): UseMutationResult<unknown, Error, SendReplyInput> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input) =>
+      apiFetch<unknown>(`/api/activity/contacts/${input.contactId}/reply`, {
+        method: 'POST',
+        body: { text: input.text },
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: activityKeys.all });
+    },
+  });
+}
+
 /** PATCH /api/activity/:runId — toggle the run's interview flag. */
 export function useMarkInterview(): UseMutationResult<
   unknown,

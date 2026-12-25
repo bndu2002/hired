@@ -204,6 +204,15 @@ export interface EventPayloads {
     via?: 'linkedin_mcp';
     threadId?: string;
   };
+  /** Phase 9 assisted reply (Dec 25 2026): SHE authored this text on the
+   *  Responses card; the agent only delivered it into the stored thread.
+   *  Never counts toward any cap — caps pace cold outreach, not her own
+   *  conversations. Append-only; never a transition. */
+  assisted_reply_sent: {
+    via: 'linkedin_mcp';
+    threadId: string;
+    text: string;
+  };
 
   // Follow-ups (D11 § 8.7 — tracked as events only; no status change, the
   // contact stays DM_SENT until REPLIED)

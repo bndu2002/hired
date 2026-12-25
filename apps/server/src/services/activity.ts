@@ -193,6 +193,11 @@ function eventToTimelineEntry(
         channel: 'linkedin',
         entry: { label: 'Nudge sent', at, tone: 'done' },
       };
+    case 'assisted_reply_sent':
+      return {
+        channel: 'linkedin',
+        entry: { label: 'You replied', at, tone: 'done' },
+      };
     case 'gmail_sent':
       return {
         channel: 'gmail',
