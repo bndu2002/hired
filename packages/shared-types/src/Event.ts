@@ -175,6 +175,9 @@ export interface EventPayloads {
     renderedBody: string;
     /** When the cadence made it due (ISO). */
     dueAt: string;
+    /** Which touch this is (1-based; max 2, Dec 25 2026). Absent on events
+     *  older than rounds existed — treated as round 1. */
+    round?: number;
   };
   followup_approved: {
     approvedText: string;
@@ -182,6 +185,8 @@ export interface EventPayloads {
   followup_sent: {
     via?: 'linkedin_mcp';
     threadId?: string;
+    /** Which round went out (1-based). Absent on pre-rounds events. */
+    round?: number;
   };
 
   /** Reverse a FALSE automation outcome (Dec 17 incident: stale

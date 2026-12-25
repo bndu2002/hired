@@ -80,6 +80,8 @@ function contact(overrides: Partial<Contact> = {}): Contact {
 
 const FOLLOWUP_TEMPLATE =
   'Hi {{outreachEmployeeName}},\n\nI wanted to follow up on the {{jobTitle}} and see if there’s any update. Still very keen on the role.';
+const FOLLOWUP_TEMPLATE_2 =
+  'Hi {{outreachEmployeeName}}, just one last nudge on the {{jobTitle}} role at {{companyName}} — no worries at all if you can’t help with this one. Thanks either way!';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -87,8 +89,14 @@ beforeEach(() => {
     if (key === SETTING_KEYS.linkedinFollowupTemplate) {
       return { key, value: FOLLOWUP_TEMPLATE, updatedAt: '' } as never;
     }
+    if (key === SETTING_KEYS.linkedinFollowupTemplate2) {
+      return { key, value: FOLLOWUP_TEMPLATE_2, updatedAt: '' } as never;
+    }
     if (key === SETTING_KEYS.linkedinFollowupAfterBusinessDays) {
       return { key, value: '3', updatedAt: '' } as never;
+    }
+    if (key === SETTING_KEYS.linkedinFollowup2AfterBusinessDays) {
+      return { key, value: '5', updatedAt: '' } as never;
     }
     return null;
   });
@@ -97,10 +105,12 @@ beforeEach(() => {
 // ─── reducer (pure) ─────────────────────────────────────────────────────────
 
 describe('reduceFollowupLifecycle', () => {
-  it('empty stream → none, no last-send date', () => {
+  it('empty stream → none, no last-send date, round 0', () => {
     expect(reduceFollowupLifecycle([])).toEqual({
       state: 'none',
       lastDmSentAt: null,
+      roundsSent: 0,
+      lastFollowupSentAt: null,
     });
   });
 
@@ -130,10 +140,31 @@ describe('reduceFollowupLifecycle', () => {
     expect(reduceFollowupLifecycle(events)).toEqual({
       state: 'approved',
       approvedText: 'edited body',
+      round: 1,
     });
 
+    // Round 1 sent → back to 'none' with the round counted; round 2's
+    // cadence anchors on this send.
     events.push(row(1, 'followup_sent', { via: 'linkedin_mcp' }, '2026-12-08T11:00:00.000Z'));
-    expect(reduceFollowupLifecycle(events)).toEqual({ state: 'sent' });
+    expect(reduceFollowupLifecycle(events)).toEqual({
+      state: 'none',
+      lastDmSentAt: null,
+      roundsSent: 1,
+      lastFollowupSentAt: new Date('2026-12-08T11:00:00.000Z'),
+    });
+
+    // Round 2 drafts/approves/sends → exhausted, never a round 3.
+    events.push(
+      row(1, 'followup_drafted', { renderedBody: 'closer', dueAt: 'y', round: 2 }, '2026-12-15T09:00:00.000Z'),
+    );
+    expect(reduceFollowupLifecycle(events)).toMatchObject({
+      state: 'drafted',
+      round: 2,
+    });
+    events.push(
+      row(1, 'followup_sent', { via: 'linkedin_mcp', round: 2 }, '2026-12-15T11:00:00.000Z'),
+    );
+    expect(reduceFollowupLifecycle(events)).toEqual({ state: 'exhausted' });
   });
 
   it('queue_skipped(followup) dismisses; other skip kinds are ignored', () => {
@@ -152,13 +183,24 @@ describe('reduceFollowupLifecycle', () => {
     ).toMatchObject({ state: 'drafted' });
   });
 
-  it('sent and dismissed are terminal (one follow-up per contact)', () => {
+  it('two sends are terminal (exhausted) — a later draft is ignored', () => {
     expect(
       reduceFollowupLifecycle([
-        row(1, 'followup_sent', {}, 't'),
-        row(1, 'followup_drafted', { renderedBody: 'again', dueAt: 'x' }, 't2'),
+        row(1, 'followup_sent', { round: 1 }, 't'),
+        row(1, 'followup_sent', { round: 2 }, 't2'),
+        row(1, 'followup_drafted', { renderedBody: 'again', dueAt: 'x' }, 't3'),
       ]),
-    ).toEqual({ state: 'sent' });
+    ).toEqual({ state: 'exhausted' });
+  });
+
+  it('dismissal is terminal ACROSS rounds — round 2 never drafts after it', () => {
+    expect(
+      reduceFollowupLifecycle([
+        row(1, 'followup_sent', { round: 1 }, 't'),
+        row(1, 'queue_skipped', { kind: 'followup' }, 't2'),
+        row(1, 'followup_drafted', { renderedBody: 'again', dueAt: 'x' }, 't3'),
+      ]),
+    ).toEqual({ state: 'dismissed' });
   });
 });
 
@@ -199,7 +241,7 @@ describe('detectAndDraftFollowups', () => {
     expect(eventRepo.append).not.toHaveBeenCalled();
   });
 
-  it('existing follow-up history (even dismissed) → never drafts again', async () => {
+  it('a dismissal → never drafts again, any round', async () => {
     vi.mocked(contactRepo.listByLinkedinStatus).mockResolvedValue([contact()]);
     vi.mocked(eventRepo.listByContactsAndTypes).mockResolvedValue([
       row(1, 'linkedin_dm_sent', {}, new Date(2026, 10, 1).toISOString()),
@@ -207,6 +249,50 @@ describe('detectAndDraftFollowups', () => {
     ]);
 
     expect(await detectAndDraftFollowups(NOW)).toBe(0);
+  });
+
+  it('round 2: drafts the SOFTER template 5 business days after round 1 sent', async () => {
+    vi.mocked(contactRepo.listByLinkedinStatus).mockResolvedValue([contact()]);
+    vi.mocked(eventRepo.listByContactsAndTypes).mockResolvedValue([
+      row(1, 'linkedin_dm_sent', {}, new Date(2026, 10, 25).toISOString()),
+      // Round 1 went out Tue Dec 1 → +5 business days = Tue Dec 8 → NOW
+      // (Wed Dec 9) is past due.
+      row(1, 'followup_sent', { via: 'linkedin_mcp', round: 1 }, new Date(2026, 11, 1, 9, 0).toISOString()),
+    ]);
+
+    expect(await detectAndDraftFollowups(NOW)).toBe(1);
+    const [, event] = vi.mocked(eventRepo.append).mock.calls[0]!;
+    expect(event.type).toBe('followup_drafted');
+    if (event.type === 'followup_drafted') {
+      expect(event.payload.round).toBe(2);
+      expect(event.payload.renderedBody).toBe(
+        'Hi Aviskha Kalita, just one last nudge on the Full Stack Developer - Cloud & Security role at Uplers — no worries at all if you can’t help with this one. Thanks either way!',
+      );
+    }
+  });
+
+  it('round 2 not yet due (within 5 business days of round 1) → nothing', async () => {
+    vi.mocked(contactRepo.listByLinkedinStatus).mockResolvedValue([contact()]);
+    vi.mocked(eventRepo.listByContactsAndTypes).mockResolvedValue([
+      row(1, 'linkedin_dm_sent', {}, new Date(2026, 10, 25).toISOString()),
+      // Round 1 sent Fri Dec 4 → +5bd = Fri Dec 11 → NOW (Wed Dec 9) too early.
+      row(1, 'followup_sent', { via: 'linkedin_mcp', round: 1 }, new Date(2026, 11, 4, 9, 0).toISOString()),
+    ]);
+
+    expect(await detectAndDraftFollowups(NOW)).toBe(0);
+    expect(eventRepo.append).not.toHaveBeenCalled();
+  });
+
+  it('both rounds sent → exhausted, never drafts a third', async () => {
+    vi.mocked(contactRepo.listByLinkedinStatus).mockResolvedValue([contact()]);
+    vi.mocked(eventRepo.listByContactsAndTypes).mockResolvedValue([
+      row(1, 'linkedin_dm_sent', {}, new Date(2026, 10, 1).toISOString()),
+      row(1, 'followup_sent', { round: 1 }, new Date(2026, 10, 10).toISOString()),
+      row(1, 'followup_sent', { round: 2 }, new Date(2026, 10, 20).toISOString()),
+    ]);
+
+    expect(await detectAndDraftFollowups(NOW)).toBe(0);
+    expect(eventRepo.append).not.toHaveBeenCalled();
   });
 
   it('missing template → skipped loudly, never guessed', async () => {

@@ -166,9 +166,10 @@ export async function sweepExpiredOutreach(
     for (const contact of dmSent) {
       const lifecycle = lifecycles.get(contact.id);
       // The follow-up flow must be FINISHED before silence can expire the
-      // contact: 'sent' or 'dismissed'. Anything earlier ('none' = not yet
-      // due, 'drafted'/'approved' = still in the human gate) keeps waiting.
-      if (lifecycle?.state !== 'sent' && lifecycle?.state !== 'dismissed') {
+      // contact: 'exhausted' (both rounds sent, Dec 25 2026) or 'dismissed'.
+      // Anything earlier ('none' = a round not yet due, 'drafted'/'approved'
+      // = still in the human gate) keeps waiting.
+      if (lifecycle?.state !== 'exhausted' && lifecycle?.state !== 'dismissed') {
         continue;
       }
       const at = lastOutbound.get(contact.id);
