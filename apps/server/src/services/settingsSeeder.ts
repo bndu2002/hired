@@ -128,6 +128,9 @@ export const SETTING_KEYS = {
   linkedinFollowupAfterBusinessDays: 'linkedin.followup_after_business_days',
   /** Business days of silence AFTER follow-up 1 before round 2 drafts. */
   linkedinFollowup2AfterBusinessDays: 'linkedin.followup2_after_business_days',
+  /** Business days of silence on a WATCHED replied thread before a
+   *  contextual nudge is drafted (Dec 25 2026 — the Ganesh lane). */
+  linkedinNudgeAfterBusinessDays: 'linkedin.nudge_after_business_days',
   /** The account's LinkedIn display name, used to attribute message blocks
    *  when parsing conversation text (§ 8.5). Seeded empty; the poller
    *  resolves it once via get_my_profile and stores it here. Editable in
@@ -140,6 +143,8 @@ export const SETTING_KEYS = {
    *  the beginning". */
   linkedinPollAcceptanceCursor: 'linkedin.poll.acceptance_cursor',
   linkedinPollReplyCursor: 'linkedin.poll.reply_cursor',
+  /** Rotation cursor for the watch pass (REPLIED threads, Dec 25 2026). */
+  linkedinPollWatchCursor: 'linkedin.poll.watch_cursor',
   /** Lifecycle expiry windows (calendar days). Unaccepted invites stop
    *  being polled after the connect window (spec § 6: "30 days silent →
    *  DECLINED"); silent conversations after the reply window, counted
@@ -197,6 +202,7 @@ export async function seedDefaultSettings(): Promise<void> {
     // Round 2 waits longer than round 1 (3bd then 5bd) — a widening gap
     // reads less mechanical than a fixed drumbeat.
     { key: SETTING_KEYS.linkedinFollowup2AfterBusinessDays, value: '5' },
+    { key: SETTING_KEYS.linkedinNudgeAfterBusinessDays, value: '5' },
     // Empty on purpose — resolved from the live LinkedIn session by the
     // poller (get_my_profile), never guessed.
     { key: SETTING_KEYS.linkedinSelfDisplayName, value: '' },

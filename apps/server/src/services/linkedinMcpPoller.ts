@@ -63,11 +63,16 @@ import {
   canApplyLinkedinEvent,
   nextLinkedinStatus,
 } from '../core/stateMachines.js';
+import {
+  computeWatchState,
+  THREAD_WATCH_EVENT_TYPES,
+} from '../core/threadWatch.js';
 import * as contactRepo from '../db/repositories/contact.repo.js';
 import * as eventRepo from '../db/repositories/event.repo.js';
 import * as settingRepo from '../db/repositories/setting.repo.js';
 import { logger } from '../logger.js';
 import { autoDraftDmForContact } from './dmDraftRenderer.js';
+import { detectAndDraftNudges } from './conversationNudge.js';
 import { detectAndDraftFollowups } from './followups.js';
 import { sweepExpiredOutreach } from './outreachExpiry.js';
 import { backfillUnclassified, classifyAndRecord } from './replyClassifier.js';
@@ -96,6 +101,9 @@ const INBOX_LIMIT = 20;
  *  rare (an acceptance or an expiry), so this is normally 0-2 visits; the
  *  cap bounds the burst after a long offline gap. */
 const MAX_ABSENCE_CHECKS = 3;
+/** Watched REPLIED threads re-read per cycle (Dec 25 2026 watch policy —
+ *  the watched set is naturally small: positive, active conversations). */
+const MAX_WATCH_CHECKS = 2;
 /** Re-flag an unverified send at most once a day — the queue UI shows the
  *  latest flag; appending one per 30-60 min cycle is log spam. */
 const UNVERIFIED_REFLAG_MS = 24 * 60 * 60_000;
@@ -152,6 +160,8 @@ export interface PollerDeps {
   readonly tripBreaker: (reason: string) => Promise<void>;
   /** Draft due follow-ups (§ 8.7). Pure DB work; returns the drafted count. */
   readonly detectFollowups: (now: Date) => Promise<number>;
+  /** Draft due contextual nudges (Dec 25 2026). DB + LLM; returns count. */
+  readonly detectNudges: (now: Date) => Promise<number>;
   /** Classify a freshly detected reply (Phase 6). Must never throw. */
   readonly classifyReply: (contactId: number, text: string) => Promise<unknown>;
   /** Classify replied-but-unclassified backlog (Phase 6). Returns count. */
@@ -189,6 +199,7 @@ function defaultDeps(): PollerDeps {
     getMcp: getLinkedInMcp,
     tripBreaker: (reason) => automationScheduler.tripBreaker(reason),
     detectFollowups: detectAndDraftFollowups,
+    detectNudges: detectAndDraftNudges,
     classifyReply: (contactId, text) => classifyAndRecord(contactId, text),
     backfillClassifications: () => backfillUnclassified(),
     sweepExpired: (now) => sweepExpiredOutreach(now),
@@ -217,6 +228,8 @@ export interface PollCycleResult {
   readonly ledgerUsed?: boolean;
   readonly unverifiedFlagged?: number;
   readonly skipsCorrected?: number;
+  /** Watched REPLIED threads whose stored view changed this cycle. */
+  readonly watchRefreshed?: number;
   readonly reason?: string;
 }
 
@@ -755,6 +768,128 @@ export class LinkedInMcpPoller {
     return found;
   }
 
+  // ── pass W: watched-thread refresh (Dec 25 2026) ──
+
+  /**
+   * Re-read watched REPLIED threads so the conversation stays live after
+   * the first reply: a new inbound message appends a fresh `reply_received`
+   * (snapshot + snippet + inline classification); a change on OUR side only
+   * appends `thread_snapshot_updated` so the Responses tab shows her own
+   * sent messages too (the Sathya gap). Which threads are watched is the
+   * locked policy in core/threadWatch.ts; the per-cycle budget rotates.
+   */
+  private async watchPass(
+    mcp: PollerMcp,
+    selfName: string | null,
+  ): Promise<number> {
+    const replied = await this.deps.listByLinkedinStatus('REPLIED');
+    const withThread = replied.filter((c) => c.linkedinThreadId);
+    if (withThread.length === 0) return 0;
+
+    const events = await this.deps.listEventsByContactsAndTypes(
+      withThread.map((c) => c.id),
+      [...THREAD_WATCH_EVENT_TYPES, 'thread_snapshot_updated'],
+    );
+    const byContact = new Map<number, EventRow[]>();
+    for (const e of events) {
+      const list = byContact.get(e.contactId) ?? [];
+      list.push(e);
+      byContact.set(e.contactId, list);
+    }
+
+    const watched = withThread.filter(
+      (c) => computeWatchState(byContact.get(c.id) ?? [], this.now()).watched,
+    );
+    if (watched.length === 0) return 0;
+
+    const cursorRaw = await this.deps.getSetting(
+      SETTING_KEYS.linkedinPollWatchCursor,
+    );
+    const cursor = cursorRaw ? Number.parseInt(cursorRaw, 10) : null;
+    const targets = rotateFromCursor(
+      watched,
+      Number.isFinite(cursor) ? cursor : null,
+    ).slice(0, MAX_WATCH_CHECKS);
+    const lastTarget = targets[targets.length - 1];
+    if (lastTarget) {
+      await this.deps.setSetting(
+        SETTING_KEYS.linkedinPollWatchCursor,
+        String(lastTarget.id),
+      );
+    }
+
+    let refreshed = 0;
+    for (const contact of targets) {
+      const threadId = contact.linkedinThreadId;
+      if (!threadId) continue;
+
+      let conv: unknown;
+      try {
+        conv = await mcp.getConversation({ threadId });
+      } catch (err) {
+        await this.guardMcpError(err, `watch refresh for contact ${contact.id}`);
+        continue;
+      }
+      const text = getSection(conv, 'conversation');
+      if (!text) continue;
+      const snapshot = text.slice(0, SNAPSHOT_MAX_CHARS);
+
+      // Latest stored snapshot + latest inbound snippet, from either event.
+      let storedSnapshot: string | null = null;
+      let lastSnippet: string | null = null;
+      for (const e of byContact.get(contact.id) ?? []) {
+        if (e.eventType === 'reply_received') {
+          const p = e.payload as { threadSnapshot?: string; snippet?: string };
+          if (typeof p.threadSnapshot === 'string') storedSnapshot = p.threadSnapshot;
+          if (typeof p.snippet === 'string') lastSnippet = p.snippet;
+        } else if (e.eventType === 'thread_snapshot_updated') {
+          const p = e.payload as { threadSnapshot?: string };
+          if (typeof p.threadSnapshot === 'string') storedSnapshot = p.threadSnapshot;
+        }
+      }
+      if (storedSnapshot !== null && storedSnapshot.trim() === snapshot.trim()) {
+        continue; // nothing new
+      }
+
+      const parse = selfName
+        ? parseConversationForReply(text, contact.name, selfName)
+        : { inbound: false as const, snippet: '', reason: 'no self name' };
+
+      if (parse.inbound && parse.snippet && parse.snippet !== lastSnippet) {
+        await this.deps.appendEvent(
+          contact.id,
+          makeEvent('reply_received', {
+            channel: 'linkedin',
+            snippet: parse.snippet,
+            via: 'mcp_watch',
+            threadId,
+            threadSnapshot: snapshot,
+          }),
+        );
+        refreshed += 1;
+        logger.info(
+          { contactId: contact.id, threadId },
+          'linkedin poll: new message in watched thread',
+        );
+        await this.deps.classifyReply(contact.id, parse.snippet);
+      } else {
+        await this.deps.appendEvent(
+          contact.id,
+          makeEvent('thread_snapshot_updated', {
+            threadId,
+            threadSnapshot: snapshot,
+          }),
+        );
+        refreshed += 1;
+        logger.info(
+          { contactId: contact.id, threadId },
+          'linkedin poll: watched thread snapshot refreshed (own side changed)',
+        );
+      }
+    }
+    return refreshed;
+  }
+
   // ── one cycle ──
 
   /**
@@ -808,6 +943,14 @@ export class LinkedInMcpPoller {
         }
       }
 
+      // Pass W: watched REPLIED threads stay live (Dec 25 2026 policy).
+      // resolveSelfName is a settings read once stored; null just means
+      // snapshot-only refreshes this cycle.
+      const watchRefreshed = await this.watchPass(
+        mcp,
+        await this.resolveSelfName(mcp),
+      );
+
       // Pass D: follow-up detection (§ 8.7) — pure DB work. Failures are
       // non-fatal: log and let the next cycle retry.
       let followupsDrafted = 0;
@@ -815,6 +958,15 @@ export class LinkedInMcpPoller {
         followupsDrafted = await this.deps.detectFollowups(this.now());
       } catch (err) {
         logger.error({ err }, 'linkedin poll: follow-up detection failed');
+      }
+
+      // Pass D2: contextual-nudge detection (Dec 25 2026) — DB + LLM, no
+      // LinkedIn traffic. Same non-fatal contract; counts into the same
+      // "drafted" result the UI reports.
+      try {
+        followupsDrafted += await this.deps.detectNudges(this.now());
+      } catch (err) {
+        logger.error({ err }, 'linkedin poll: nudge detection failed');
       }
 
       // Pass E: classification backfill (Phase 6) — DB + Gemini only.
@@ -848,6 +1000,7 @@ export class LinkedInMcpPoller {
         ledgerUsed: recon.ledgerUsed,
         unverifiedFlagged: recon.unverifiedFlagged,
         skipsCorrected: recon.skipsCorrected,
+        watchRefreshed,
       };
     } catch (err) {
       if (err instanceof BreakerTrippedSignal) {

@@ -17,7 +17,9 @@ import {
 import {
   useApproveDm,
   useApproveFollowup,
+  useApproveNudge,
   useDismissFollowup,
+  useDismissNudge,
 } from '../../shared/api/approvals.js';
 import {
   useAutomationStatus,
@@ -34,6 +36,7 @@ import {
   type FollowupItem,
   type MarkSentKind,
   type NeedsReviewItem,
+  type NudgeItem,
   type QueueConnectItem,
   type QueueDmItem,
   type UnverifiedSendItem,
@@ -83,7 +86,9 @@ export function LinkedinQueuePage() {
     (queueQuery.data?.needsReview.length ?? 0);
   const followupCount =
     (queueQuery.data?.followupDrafts.length ?? 0) +
-    (queueQuery.data?.approvedFollowups.length ?? 0);
+    (queueQuery.data?.approvedFollowups.length ?? 0) +
+    (queueQuery.data?.nudgeDrafts.length ?? 0) +
+    (queueQuery.data?.approvedNudges.length ?? 0);
 
   return (
     <div className="mx-auto max-w-3xl px-6 py-8">
@@ -134,6 +139,8 @@ export function LinkedinQueuePage() {
         <FollowupList
           drafts={queueQuery.data?.followupDrafts ?? []}
           approved={queueQuery.data?.approvedFollowups ?? []}
+          nudgeDrafts={queueQuery.data?.nudgeDrafts ?? []}
+          approvedNudges={queueQuery.data?.approvedNudges ?? []}
           automationOn={automationOn}
         />
       )}
@@ -639,13 +646,22 @@ function DmList({
 function FollowupList({
   drafts,
   approved,
+  nudgeDrafts,
+  approvedNudges,
   automationOn,
 }: {
   readonly drafts: readonly FollowupItem[];
   readonly approved: readonly FollowupItem[];
+  readonly nudgeDrafts: readonly NudgeItem[];
+  readonly approvedNudges: readonly NudgeItem[];
   readonly automationOn: boolean;
 }) {
-  if (drafts.length === 0 && approved.length === 0) {
+  if (
+    drafts.length === 0 &&
+    approved.length === 0 &&
+    nudgeDrafts.length === 0 &&
+    approvedNudges.length === 0
+  ) {
     return (
       <EmptyState
         title="No follow-ups due"
@@ -655,6 +671,20 @@ function FollowupList({
   }
   return (
     <div className="space-y-6">
+      {nudgeDrafts.length > 0 && (
+        <section>
+          <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-sky-700">
+            Conversation nudges — drafted from the thread
+          </h2>
+          <ul className="space-y-3">
+            {nudgeDrafts.map((item) => (
+              <li key={item.contactId}>
+                <NudgeDraftCard item={item} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {drafts.length > 0 && (
         <ul className="space-y-3">
           {drafts.map((item) => (
@@ -664,7 +694,7 @@ function FollowupList({
           ))}
         </ul>
       )}
-      {approved.length > 0 && (
+      {(approved.length > 0 || approvedNudges.length > 0) && (
         <section>
           <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
             Approved — waiting to send
@@ -675,9 +705,157 @@ function FollowupList({
                 <ApprovedFollowupCard item={item} automationOn={automationOn} />
               </li>
             ))}
+            {approvedNudges.map((item) => (
+              <li key={`nudge-${item.contactId}`}>
+                <ApprovedNudgeCard item={item} automationOn={automationOn} />
+              </li>
+            ))}
           </ul>
         </section>
       )}
+    </div>
+  );
+}
+
+/** A stalled replied thread's contextual nudge: their last message shown
+ *  above the editable LLM draft — wording AND timing judged together.
+ *  Nothing sends without the approval below (Dec 25 2026). */
+function NudgeDraftCard({ item }: { readonly item: NudgeItem }) {
+  const approve = useApproveNudge();
+  const dismiss = useDismissNudge();
+  const { toast } = useToast();
+  const [text, setText] = useState(item.draft);
+
+  return (
+    <div className="rounded-lg border border-sky-300 bg-sky-50 p-4">
+      <div className="flex items-start gap-3">
+        <Linkedin
+          className="mt-0.5 h-5 w-5 shrink-0 text-sky-500"
+          aria-hidden="true"
+        />
+        <ContactHeader
+          name={item.name}
+          title={item.title}
+          companyName={item.companyName}
+          jobTitle={item.jobTitle}
+        />
+        <Badge tone="info">THREAD STALLED</Badge>
+      </div>
+
+      {item.basedOnSnippet && (
+        <div className="mt-3 rounded-md border border-sky-200 bg-white px-3 py-2 text-xs text-slate-600">
+          <span className="font-semibold text-slate-700">
+            Their last message:
+          </span>{' '}
+          {item.basedOnSnippet.slice(0, 280)}
+        </div>
+      )}
+
+      <textarea
+        className="mt-2 w-full resize-y rounded-md border border-slate-200 bg-white p-3 font-sans text-sm leading-relaxed text-slate-700 focus:border-slate-400 focus:outline-none"
+        rows={Math.min(6, Math.max(2, text.split('\n').length + 1))}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        aria-label={`Nudge draft for ${item.name}`}
+      />
+      <div className="mt-1 text-xs text-slate-500">
+        Drafted by the agent from this conversation. Edit freely — the exact
+        text you approve is what gets sent into the thread.
+      </div>
+
+      <div className="mt-3 flex items-center gap-2">
+        <Button
+          disabled={approve.isPending || !text.trim()}
+          onClick={() =>
+            approve.mutate(
+              { contactId: item.contactId, text },
+              {
+                onSuccess: () =>
+                  toast('success', `Nudge to ${item.name} approved — the agent will send it.`),
+                onError: (err) => toast('error', `Approve failed: ${err.message}`),
+              },
+            )
+          }
+        >
+          {approve.isPending ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Send className="h-4 w-4" aria-hidden="true" />
+          )}
+          Approve nudge
+        </Button>
+        <Button
+          variant="ghost"
+          disabled={dismiss.isPending}
+          onClick={() =>
+            dismiss.mutate(
+              { contactId: item.contactId },
+              {
+                onSuccess: () =>
+                  toast('info', `Nudges stopped for ${item.name} — the thread stays watched.`),
+                onError: (err) => toast('error', `Dismiss failed: ${err.message}`),
+              },
+            )
+          }
+        >
+          <Ban className="h-4 w-4" aria-hidden="true" />
+          Don&apos;t nudge
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function ApprovedNudgeCard({
+  item,
+  automationOn,
+}: {
+  readonly item: NudgeItem;
+  readonly automationOn: boolean;
+}) {
+  const dismiss = useDismissNudge();
+  const { toast } = useToast();
+
+  return (
+    <div className="rounded-lg border border-emerald-200 bg-white p-4">
+      <div className="flex items-start gap-3">
+        <Linkedin
+          className="mt-0.5 h-5 w-5 shrink-0 text-slate-400"
+          aria-hidden="true"
+        />
+        <ContactHeader
+          name={item.name}
+          title={item.title}
+          companyName={item.companyName}
+          jobTitle={item.jobTitle}
+        />
+        <Badge tone="success">
+          {automationOn ? 'NUDGE APPROVED — SENDING SOON' : 'NUDGE APPROVED — PAUSED'}
+        </Badge>
+      </div>
+      <pre className="mt-3 whitespace-pre-wrap rounded-md border border-slate-100 bg-slate-50 p-3 font-sans text-sm leading-relaxed text-slate-700">
+        {item.draft}
+      </pre>
+      <div className="mt-3">
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={dismiss.isPending}
+          onClick={() =>
+            dismiss.mutate(
+              { contactId: item.contactId },
+              {
+                onSuccess: () => toast('info', `Nudge to ${item.name} cancelled.`),
+                onError: (err) => toast('error', `Cancel failed: ${err.message}`),
+              },
+            )
+          }
+          title="Cancel this approved nudge before the agent sends it."
+        >
+          <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+          Cancel
+        </Button>
+      </div>
     </div>
   );
 }

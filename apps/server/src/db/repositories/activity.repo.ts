@@ -138,6 +138,14 @@ export const TIMELINE_EVENT_TYPES: readonly EventType[] = [
   'gmail_bounced',
   'reply_received',
   'queue_skipped',
+  // Thread watching (Dec 25 2026): snapshot refreshes keep the Responses
+  // thread view live; classification + watch toggles + interview marks
+  // feed the watch-state pill; nudge sends show in the timeline.
+  'thread_snapshot_updated',
+  'thread_watch_set',
+  'reply_classified',
+  'marked_as_interview',
+  'nudge_sent',
 ] as const;
 
 // ─── row-to-view mappers ───────────────────────────────────────────────────

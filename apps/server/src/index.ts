@@ -41,6 +41,7 @@ import {
 import { createConnectActionProvider } from './services/connectAutomation.js';
 import { createDmActionProvider } from './services/dmAutomation.js';
 import { createFollowupActionProvider } from './services/followupAutomation.js';
+import { createNudgeActionProvider } from './services/nudgeAutomation.js';
 import { reconcileMissingDmDrafts } from './services/dmDraftReconciler.js';
 import { automationScheduler } from './services/linkedinAutomation.js';
 import { getLinkedInMcp } from './services/linkedinMcp.js';
@@ -202,6 +203,10 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
       automationScheduler.registerProvider(createConnectActionProvider());
       automationScheduler.registerProvider(createDmActionProvider());
       automationScheduler.registerProvider(createFollowupActionProvider());
+      // Contextual nudges (Dec 25 2026): same kind as follow-ups, so they
+      // share the follow-up cap; registered after, so real follow-ups win
+      // the tick when both are due.
+      automationScheduler.registerProvider(createNudgeActionProvider());
       automationScheduler.start();
       // Detection poller (§ 8.5): acceptance + reply polling through the
       // same MCP client (tool calls are serialized inside the client).

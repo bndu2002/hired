@@ -73,6 +73,44 @@ export function useDismissFollowup(): UseMutationResult<
   });
 }
 
+/** Approve a drafted conversation nudge with the exact text (Dec 25 2026). */
+export function useApproveNudge(): UseMutationResult<
+  unknown,
+  Error,
+  ApproveDmInput
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input) =>
+      apiFetch<unknown>(`/api/approvals/${input.contactId}/approve-nudge`, {
+        method: 'POST',
+        body: { text: input.text },
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: linkedinQueueKeys.all });
+    },
+  });
+}
+
+/** Dismiss a nudge — "stop nudging this thread"; watching continues. */
+export function useDismissNudge(): UseMutationResult<
+  unknown,
+  Error,
+  { contactId: number }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input) =>
+      apiFetch<unknown>(`/api/approvals/${input.contactId}/dismiss-nudge`, {
+        method: 'POST',
+        body: {},
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: linkedinQueueKeys.all });
+    },
+  });
+}
+
 export function useApproveDm(): UseMutationResult<
   ApproveDmResult,
   Error,

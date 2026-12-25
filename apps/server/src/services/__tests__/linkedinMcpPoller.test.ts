@@ -100,6 +100,7 @@ function makeFixture(options: FixtureOptions = {}) {
       followupDetectRuns.count += 1;
       return 0;
     },
+    detectNudges: async () => 0,
     classifyReply: async (contactId, text) => {
       classifyCalls.push({ contactId, text });
       return 'classified';
@@ -819,6 +820,131 @@ describe('poller — sent-ledger reconciliation', () => {
 
     expect(profileReads).toBe(0);
     expect(r.unverifiedFlagged).toBe(0);
+    expect(f.events).toHaveLength(0);
+  });
+});
+
+// ─── pass W: watched-thread refresh (Dec 25 2026) ────────────────────────────
+
+describe('poller — watched-thread refresh', () => {
+  const OLD_SNAPSHOT =
+    'Vandana Sharma\nHi Aviskha, keen on the role...\nAviskha Kalita\nSure, I will refer you!';
+  const NEW_INBOUND_CONV = {
+    sections: {
+      conversation:
+        OLD_SNAPSHOT + '\nAviskha Kalita\nI spoke to the team, send your resume!',
+    },
+  };
+  const OWN_MESSAGE_CONV = {
+    sections: {
+      conversation: OLD_SNAPSHOT + '\nVandana Sharma\nThank you so much!',
+    },
+  };
+
+  function repliedFixture(options: {
+    conv: unknown;
+    priorEvents?: EventRow[];
+    convCalls?: { count: number };
+  }) {
+    const convCalls = options.convCalls ?? { count: 0 };
+    return makeFixture({
+      contacts: [
+        contact(1, 'REPLIED', { linkedinThreadId: '2-watch==' }),
+      ],
+      priorEvents: options.priorEvents ?? [
+        {
+          id: 1,
+          contactId: 1,
+          eventType: 'reply_received',
+          payload: {
+            channel: 'linkedin',
+            snippet: 'Sure, I will refer you!',
+            threadSnapshot: OLD_SNAPSHOT,
+            threadId: '2-watch==',
+          },
+          createdAt: new Date(2026, 11, 2, 12, 0).toISOString(), // 1 day ago
+        } as EventRow,
+      ],
+      mcp: {
+        getConversation: async () => {
+          convCalls.count += 1;
+          return options.conv;
+        },
+      },
+    });
+  }
+
+  it('new inbound message → fresh reply_received via mcp_watch + classification', async () => {
+    const f = repliedFixture({ conv: NEW_INBOUND_CONV });
+
+    const r = await f.poller.runPollCycle();
+
+    expect(r.watchRefreshed).toBe(1);
+    const appended = f.events.find((e) => e.event.type === 'reply_received');
+    expect(appended?.event).toMatchObject({
+      type: 'reply_received',
+      payload: {
+        via: 'mcp_watch',
+        snippet: 'I spoke to the team, send your resume!',
+      },
+    });
+    expect(f.classifyCalls).toEqual([
+      { contactId: 1, text: 'I spoke to the team, send your resume!' },
+    ]);
+    // Status untouched — REPLIED + reply is idempotent.
+    expect(f.contacts.get(1)?.linkedinStatus).toBe('REPLIED');
+  });
+
+  it('only OUR side changed → thread_snapshot_updated, no reply event', async () => {
+    const f = repliedFixture({ conv: OWN_MESSAGE_CONV });
+
+    const r = await f.poller.runPollCycle();
+
+    expect(r.watchRefreshed).toBe(1);
+    expect(f.events.filter((e) => e.event.type === 'reply_received')).toHaveLength(0);
+    const snap = f.events.find((e) => e.event.type === 'thread_snapshot_updated');
+    expect(snap?.event.payload).toMatchObject({ threadId: '2-watch==' });
+    expect(f.classifyCalls).toHaveLength(0);
+  });
+
+  it('unchanged thread → nothing appended', async () => {
+    const f = repliedFixture({
+      conv: { sections: { conversation: OLD_SNAPSHOT } },
+    });
+
+    const r = await f.poller.runPollCycle();
+
+    expect(r.watchRefreshed).toBe(0);
+    expect(f.events).toHaveLength(0);
+  });
+
+  it('negative-classified thread is not watched → no conversation read', async () => {
+    const convCalls = { count: 0 };
+    const f = repliedFixture({
+      conv: NEW_INBOUND_CONV,
+      convCalls,
+      priorEvents: [
+        {
+          id: 1,
+          contactId: 1,
+          eventType: 'reply_received',
+          payload: { channel: 'linkedin', snippet: 'no thanks', threadSnapshot: OLD_SNAPSHOT },
+          createdAt: new Date(2026, 11, 2, 12, 0).toISOString(),
+        } as EventRow,
+        {
+          id: 2,
+          contactId: 1,
+          eventType: 'reply_classified',
+          payload: { sentiment: 'NEGATIVE', intent: 'declined' },
+          createdAt: new Date(2026, 11, 2, 12, 1).toISOString(),
+        } as EventRow,
+      ],
+    });
+
+    const r = await f.poller.runPollCycle();
+
+    expect(r.watchRefreshed).toBe(0);
+    expect(convCalls.count).toBe(0);
     expect(f.events).toHaveLength(0);
   });
 });

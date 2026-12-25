@@ -17,6 +17,7 @@
 import { type Router as RouterType, Router } from 'express';
 import { z } from 'zod';
 import { approveDm } from '../services/approvals.js';
+import { approveNudge, dismissNudge } from '../services/conversationNudge.js';
 import { approveFollowup, dismissFollowup } from '../services/followups.js';
 
 export const approvalsRouter: RouterType = Router();
@@ -121,6 +122,76 @@ approvalsRouter.post('/:contactId/dismiss-followup', async (req, res, next) => {
     }
 
     const result = await dismissFollowup({ contactId: contactId.data });
+    switch (result.status) {
+      case 'ok':
+        res.json({ ok: true });
+        return;
+      case 'contact_not_found':
+        res.status(404).json({ error: 'contact_not_found' });
+        return;
+      case 'illegal_state':
+        res.status(409).json({
+          error: 'illegal_state',
+          lifecycle: result.lifecycle,
+          currentStatus: result.linkedinStatus,
+        });
+        return;
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ─── conversation nudges (Dec 25 2026) ──────────────────────────────────────
+
+approvalsRouter.post('/:contactId/approve-nudge', async (req, res, next) => {
+  try {
+    const contactId = contactIdSchema.safeParse(req.params['contactId']);
+    if (!contactId.success) {
+      res.status(400).json({ error: 'invalid_contact_id' });
+      return;
+    }
+    const body = approveDmBodySchema.safeParse(req.body ?? {});
+    if (!body.success) {
+      res
+        .status(400)
+        .json({ error: 'invalid_payload', details: body.error.flatten() });
+      return;
+    }
+
+    const result = await approveNudge({
+      contactId: contactId.data,
+      text: body.data.text,
+    });
+    switch (result.status) {
+      case 'ok':
+        res.json({ ok: true });
+        return;
+      case 'contact_not_found':
+        res.status(404).json({ error: 'contact_not_found' });
+        return;
+      case 'illegal_state':
+        res.status(409).json({
+          error: 'illegal_state',
+          lifecycle: result.lifecycle,
+          currentStatus: result.linkedinStatus,
+        });
+        return;
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
+approvalsRouter.post('/:contactId/dismiss-nudge', async (req, res, next) => {
+  try {
+    const contactId = contactIdSchema.safeParse(req.params['contactId']);
+    if (!contactId.success) {
+      res.status(400).json({ error: 'invalid_contact_id' });
+      return;
+    }
+
+    const result = await dismissNudge({ contactId: contactId.data });
     switch (result.status) {
       case 'ok':
         res.json({ ok: true });

@@ -99,6 +99,15 @@ const ContactSchema = z.object({
   sentiment: z.enum(['POSITIVE', 'NEGATIVE']).nullable().default(null),
   intentLabel: z.string().nullable().default(null),
   reply: ContactReplySchema.nullable().default(null),
+  // Thread-watch state (Dec 25 2026): null until the contact is REPLIED.
+  threadWatch: z
+    .object({
+      watched: z.boolean(),
+      mode: z.enum(['auto', 'manual']),
+      reason: z.string(),
+    })
+    .nullable()
+    .default(null),
   linkedinDmDraft: z.string().nullable(),
   timeline: z.object({
     linkedin: z.array(TimelineEntrySchema),
@@ -179,6 +188,33 @@ export function useActivity(): UseQueryResult<ActivityResponse> {
 export interface MarkInterviewInput {
   readonly runId: number;
   readonly markedAsInterview: boolean;
+}
+
+// ─── thread-watch toggle (Dec 25 2026) ──────────────────────────────────────
+
+export interface SetThreadWatchInput {
+  readonly contactId: number;
+  readonly on: boolean;
+}
+
+/** POST /api/activity/contacts/:contactId/thread-watch — manual override
+ *  of the watch auto-rules; the latest user toggle wins both directions. */
+export function useSetThreadWatch(): UseMutationResult<
+  unknown,
+  Error,
+  SetThreadWatchInput
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input) =>
+      apiFetch<unknown>(
+        `/api/activity/contacts/${input.contactId}/thread-watch`,
+        { method: 'POST', body: { on: input.on } },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: activityKeys.all });
+    },
+  });
 }
 
 /** PATCH /api/activity/:runId — toggle the run's interview flag. */
