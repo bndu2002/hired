@@ -261,7 +261,7 @@ Your job:
 
 {
   "profiles": [
-    { "name": "string", "role": "string", "location": "string", "linkedin_url": "https://..." }
+    { "name": "string", "role": "string", "location": "string", "linkedin_url": "https://...", "current_company": "the employer name exactly as their profile or source states it" }
   ],
   "search_notes": "brief string explaining what you searched for and anything unusual"
 }
