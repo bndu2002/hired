@@ -186,8 +186,19 @@ function buildUserPrompt(input: {
   limit: number;
 }): string {
   const rolesList = input.roles.join(', ');
-  const geoClause = input.country ? ` in ${input.country}` : '';
-  return `Find ${input.limit} public LinkedIn profiles of people whose CURRENT employer is exactly "${input.companyName}"${geoClause}. CRITICAL: similarly-named companies are DIFFERENT companies — someone at "${input.companyName} Lab", "${input.companyName} Labs", "${input.companyName} Consulting" or any other variant does NOT count; exclude them. Target these roles (any one is fine): ${rolesList}. Return their names, roles, locations, linkedin.com/in/ profile URLs, and current_company (the employer name exactly as their profile or source states it).`;
+  // Preferences order the list; only the employer rule filters — same
+  // prompt as the OpenAI adapter (see its comment for the KBM Resorts
+  // failure that forced the widening).
+  const geoPreference = input.country
+    ? `; (b) profiles located in ${input.country}`
+    : '';
+  return `Find ${input.limit} public LinkedIn profiles of people whose CURRENT employer is exactly "${input.companyName}".
+
+HARD RULE — exclude anyone whose employer is a similarly-named but DIFFERENT company: "${input.companyName} Lab", "${input.companyName} Labs", "${input.companyName} Consulting" or any other variant does NOT count.
+
+PREFER, in order: (a) people in these roles: ${rolesList}${geoPreference}. These are preferences, NOT filters — when preferred matches run out, fill the remaining slots with current employees of "${input.companyName}" in ANY role, located ANYWHERE. Any employee can pass along a referral.
+
+Return for each person: name, role, location, linkedin.com/in/ profile URL, and current_company (the employer name exactly as their profile or source states it).`;
 }
 
 // ─── cost estimation ─────────────────────────────────────────────────────────

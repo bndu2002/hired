@@ -277,8 +277,25 @@ function buildUserPrompt(input: {
   limit: number;
 }): string {
   const rolesList = input.roles.join(', ');
-  const geoClause = input.country ? ` in ${input.country}` : '';
-  return `Find ${input.limit} public LinkedIn profiles of people whose CURRENT employer is exactly "${input.companyName}"${geoClause}. CRITICAL: similarly-named companies are DIFFERENT companies — someone at "${input.companyName} Lab", "${input.companyName} Labs", "${input.companyName} Consulting" or any other variant does NOT count; exclude them. Target these roles (any one is fine): ${rolesList}. Return their names, roles, locations, linkedin.com/in/ profile URLs, and current_company (the employer name exactly as their profile or source states it).`;
+  // Preferences order the list; only the employer rule filters (Dec 25
+  // 2026, her approved restructure). Live failures that forced this: KBM
+  // Resorts returned ZERO because the model found real employees but
+  // excluded every one for not matching the role list — and with the geo
+  // hint enforced hard, six of seven real employees (US-based) stayed
+  // invisible for an India-remote job. The one referral that produced an
+  // interview (Abhishek, Triam) was a financial analyst no role list would
+  // ever name. One hard rule stated once; no conditionals — the model
+  // never judges company size, the fill order handles big and small alike.
+  const geoPreference = input.country
+    ? `; (b) profiles located in ${input.country}`
+    : '';
+  return `Find ${input.limit} public LinkedIn profiles of people whose CURRENT employer is exactly "${input.companyName}".
+
+HARD RULE — exclude anyone whose employer is a similarly-named but DIFFERENT company: "${input.companyName} Lab", "${input.companyName} Labs", "${input.companyName} Consulting" or any other variant does NOT count.
+
+PREFER, in order: (a) people in these roles: ${rolesList}${geoPreference}. These are preferences, NOT filters — when preferred matches run out, fill the remaining slots with current employees of "${input.companyName}" in ANY role, located ANYWHERE. Any employee can pass along a referral.
+
+Return for each person: name, role, location, linkedin.com/in/ profile URL, and current_company (the employer name exactly as their profile or source states it).`;
 }
 
 // ─── the adapter ─────────────────────────────────────────────────────────────
