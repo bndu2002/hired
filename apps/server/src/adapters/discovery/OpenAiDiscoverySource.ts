@@ -261,7 +261,7 @@ Your job:
 
 {
   "profiles": [
-    { "name": "string", "role": "string", "location": "string", "linkedin_url": "https://..." }
+    { "name": "string", "role": "string", "location": "string", "linkedin_url": "https://...", "current_company": "the employer name exactly as their profile or source states it" }
   ],
   "search_notes": "brief string explaining what you searched for and anything unusual"
 }
@@ -277,8 +277,25 @@ function buildUserPrompt(input: {
   limit: number;
 }): string {
   const rolesList = input.roles.join(', ');
-  const geoClause = input.country ? ` in ${input.country}` : '';
-  return `Find ${input.limit} public LinkedIn profiles of people whose CURRENT employer is exactly "${input.companyName}"${geoClause}. CRITICAL: similarly-named companies are DIFFERENT companies — someone at "${input.companyName} Lab", "${input.companyName} Labs", "${input.companyName} Consulting" or any other variant does NOT count; exclude them. Target these roles (any one is fine): ${rolesList}. Return their names, roles, locations, linkedin.com/in/ profile URLs, and current_company (the employer name exactly as their profile or source states it).`;
+  // Roles are a PREFERENCE; employer and location are HARD rules (Dec 25
+  // 2026, her final call: "I only want Indian contacts"). The role
+  // widening exists because of two live facts: KBM Resorts returned ZERO
+  // while the model's own notes said it found real employees but excluded
+  // them for not matching the role list, and the one referral that
+  // produced an interview (Abhishek, Triam) was a financial analyst no
+  // role list would ever name. One hard-rule block stated once, zero
+  // conditionals — the model never judges company size.
+  const geoRule = input.country
+    ? `\n2. Location: the person's profile location must be in ${input.country}.`
+    : '';
+  return `Find ${input.limit} public LinkedIn profiles of people whose CURRENT employer is exactly "${input.companyName}".
+
+HARD RULES —
+1. Employer: exclude anyone whose employer is a similarly-named but DIFFERENT company: "${input.companyName} Lab", "${input.companyName} Labs", "${input.companyName} Consulting" or any other variant does NOT count.${geoRule}
+
+PREFER people in these roles: ${rolesList}. Roles are a preference, NOT a filter — when preferred matches run out, fill the remaining slots with current employees of "${input.companyName}" in ANY role or department. Any employee can pass along a referral.
+
+Return for each person: name, role, location, linkedin.com/in/ profile URL, and current_company (the employer name exactly as their profile or source states it).`;
 }
 
 // ─── the adapter ─────────────────────────────────────────────────────────────

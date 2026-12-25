@@ -170,7 +170,7 @@ Your job:
 
 {
   "profiles": [
-    { "name": "string", "role": "string", "location": "string", "linkedin_url": "https://..." }
+    { "name": "string", "role": "string", "location": "string", "linkedin_url": "https://...", "current_company": "the employer name exactly as their profile or source states it" }
   ],
   "search_notes": "brief string explaining what you searched for and anything unusual"
 }
@@ -186,8 +186,20 @@ function buildUserPrompt(input: {
   limit: number;
 }): string {
   const rolesList = input.roles.join(', ');
-  const geoClause = input.country ? ` in ${input.country}` : '';
-  return `Find ${input.limit} public LinkedIn profiles of people whose CURRENT employer is exactly "${input.companyName}"${geoClause}. CRITICAL: similarly-named companies are DIFFERENT companies — someone at "${input.companyName} Lab", "${input.companyName} Labs", "${input.companyName} Consulting" or any other variant does NOT count; exclude them. Target these roles (any one is fine): ${rolesList}. Return their names, roles, locations, linkedin.com/in/ profile URLs, and current_company (the employer name exactly as their profile or source states it).`;
+  // Roles are a preference; employer and location are hard rules — same
+  // prompt as the OpenAI adapter (see its comment for the live failures
+  // behind the role widening and her "Indian contacts only" rule).
+  const geoRule = input.country
+    ? `\n2. Location: the person's profile location must be in ${input.country}.`
+    : '';
+  return `Find ${input.limit} public LinkedIn profiles of people whose CURRENT employer is exactly "${input.companyName}".
+
+HARD RULES —
+1. Employer: exclude anyone whose employer is a similarly-named but DIFFERENT company: "${input.companyName} Lab", "${input.companyName} Labs", "${input.companyName} Consulting" or any other variant does NOT count.${geoRule}
+
+PREFER people in these roles: ${rolesList}. Roles are a preference, NOT a filter — when preferred matches run out, fill the remaining slots with current employees of "${input.companyName}" in ANY role or department. Any employee can pass along a referral.
+
+Return for each person: name, role, location, linkedin.com/in/ profile URL, and current_company (the employer name exactly as their profile or source states it).`;
 }
 
 // ─── cost estimation ─────────────────────────────────────────────────────────
